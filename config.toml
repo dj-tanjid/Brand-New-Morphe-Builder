@@ -919,6 +919,9 @@ version = "auto" # 'auto', 'experimental', 'latest' or a version number
 build-mode = "both"
 include-stock = "split" # Options 'split', 'merged', or 'disable'
 patches-version = "dev" # Options 'latest', 'dev', or A specific version tag
+included-patches = """\
+    'Material You colors' \
+    """
 apkmirror-dlurl = "https://www.apkmirror.com/apk/discord/discord-chat-for-gamers/"
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.discord"
 uptodown-dlurl = "https://discord-chat-for-gamers.en.uptodown.com/android"
