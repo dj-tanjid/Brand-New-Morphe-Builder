@@ -1,43 +1,34 @@
 name: Build Modules
 on:
+  workflow_dispatch:
   workflow_call:
     inputs:
-      from_ci:
+      use-update-config:
         type: boolean
-        required: false
-        default: true
-
-  workflow_dispatch:
+        default: false
 
 jobs:
   run:
     permissions: write-all
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
         with:
-          distribution: "zulu"
+          distribution: "temurin"
           java-version: "21"
 
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           submodules: true
 
-      - name: Check alternative repo env
-        env:
-          GH_TOKEN_ALT: ${{ secrets.GH_TOKEN_ALT }}
-          REPO_ALT: ${{ vars.REPO_ALT }}
-        run: |
-          if [[ -n "$GH_TOKEN_ALT" && -n "$REPO_ALT" ]]; then
-            echo "Release repository: $REPO_ALT"
-          elif [[ -z "$GH_TOKEN_ALT" && -z "$REPO_ALT" ]]; then
-            :
-          else
-            echo "::error::GH_TOKEN_ALT and REPO_ALT must either both be configured or both be absent."
-            exit 1
-          fi
+      - name: Download filtered CI config
+        if: ${{ inputs.use-update-config }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-update-config
+          path: .
 
       - name: Get next version code
         id: next_ver_code
@@ -49,23 +40,22 @@ jobs:
           if [ -z "$TAG" ]; then TAG=0; fi
           echo "NEXT_VER_CODE=$((TAG + 1))" >> $GITHUB_OUTPUT
 
+      - name: Start API Solver in background
+        run: docker run -d -p 8000:8000 ghcr.io/sarperavci/cloudflarebypassforscraping:latest
+
       - name: Build modules/APKs
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN_ALT || secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ vars.REPO_ALT || github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+          PYTHONUNBUFFERED: 1
+          UPDATE_REPO_PAT: ${{ secrets.UPDATE_REPO_PAT }}
         run: |
-          CFG=config.toml
-          if git checkout origin/update build.md; then
-            echo "Updating config"
-            UPDATE_CFG=$(./build.sh config.toml --config-update)
-            if [ "$UPDATE_CFG" ]; then
-              echo "'$UPDATE_CFG'"
-              echo "$UPDATE_CFG" > config.json
-              CFG=config.json
-            fi
+          if [ -f "config.json" ]; then 
+            stdbuf -o0 bash ./build.sh config.json
+          else 
+            stdbuf -o0 bash ./build.sh config.toml
           fi
-          ./build.sh "$CFG"
 
       - name: Get output
         id: get_output
@@ -85,10 +75,10 @@ jobs:
         run: |
           ls -lh ./build/*
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "Release" --notes "$BODY"
+            gh release edit "$TAG" --title "Morphe x TanJid R${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}" --notes "$BODY"
             gh release upload "$TAG" ./build/* --clobber
           else
-            gh release create "$TAG" ./build/* --title "Release" --notes "$BODY"
+            gh release create "$TAG" ./build/* --title "Morphe x TanJid R${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}" --notes "$BODY"
           fi
 
       - name: Update modules changelog and update json
@@ -133,41 +123,3 @@ jobs:
           else
             echo "no changes!"
           fi
-
-      - name: Report to Telegram
-        env:
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
-        if: env.TG_TOKEN != null
-        run: |
-          cd build || { echo "build folder not found"; exit 1; }
-
-          TG_CHAT="@rvc_magisk"
-          NL=$'\n'
-          APKS=""
-          MODULES=""
-          for OUTPUT in *; do
-            DL_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}/${OUTPUT}"
-            if [[ $OUTPUT = *.apk ]]; then
-              APKS+="${NL}📦[${OUTPUT}](${DL_URL})"
-            elif [[ $OUTPUT = *.zip ]]; then
-              MODULES+="${NL}📦[${OUTPUT}](${DL_URL})"
-            fi
-          done
-          if [ -n "$MODULES" ]; then
-            MODULES="Modules:${NL}${MODULES#"$NL"}"
-            if [ -n "$APKS" ]; then MODULES+=${NL}${NL}; fi
-          fi
-          if [ -n "$APKS" ]; then APKS="APKs:${NL}${APKS#"$NL"}"; fi
-
-          BODY="$(cat ../build.md)"
-          MSG="*New build!*
-
-          ${BODY}
-
-          *▼ Download Links:*
-          ${MODULES}${APKS}
-          "
-          echo "'$MSG'"
-          MSG=${MSG:0:9450}
-          POST="https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
-          curl -X POST --data-urlencode "parse_mode=Markdown" --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=${MSG}" --data-urlencode "chat_id=${TG_CHAT}" "$POST"
