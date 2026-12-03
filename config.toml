@@ -920,7 +920,50 @@ build-mode = "both"
 include-stock = "split" # Options 'split', 'merged', or 'disable'
 patches-version = "dev" # Options 'latest', 'dev', or A specific version tag
 included-patches = """\
+    'Complete Quests automatically' \
+    'Alert when you're removed' \
+    'Bulk delete messages' \
+    'Bypass NSFW and spoiler gates' \
+    'Call connect & join vibration' \
+    'Clean channel names' \
+    'Complete badges automatically' \
+    'Custom Rich Presence' \
+    'Double-tap to reply' \
+    'Direct friend invite links' \
+    'Exact message timestamps' \
+    'Expand the message bar' \
+    'Fix unknown mentions' \
+    'Force Krisp fullband noise cancellation' \
+    'Full typing usernames' \
+    'HypeSquad house' \
+    'Icon packs' \
+    'Keep Bluetooth audio clear in calls' \
+    'Live voice call timer' \
+    'Load full-quality images' \
     'Material You colors' \
+    'Permissions viewer' \
+    'Preview servers without joining' \
+    'Quote & forward anywhere' \
+    'Read all button' \
+    'Remove anything' \
+    'Reverse image search' \
+    'Role info and member viewer' \
+    'Send audio as voice messages' \
+    'Send long messages' \
+    'Server info' \
+    'Server member & online count' \
+    'Show device indicators' \
+    'Show me your name' \
+    'Show owner and mod tags' \
+    'Show timeout duration' \
+    'Translate messages' \
+    'Translate outgoing messages' \
+    'Use your phone's emojis' \
+    'Use your phone's font' \
+    'Voice channel join & leave alerts' \
+    'Voice channel options' \
+    'Voice channel status editor' \
+    'Voice volume boost' \
     """
 apkmirror-dlurl = "https://www.apkmirror.com/apk/discord/discord-chat-for-gamers/"
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.discord"
