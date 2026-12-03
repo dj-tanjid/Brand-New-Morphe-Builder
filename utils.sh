@@ -8,7 +8,8 @@ BUILD_DIR="build"
 # Prioritized source list: APKMirror -> Uptodown -> GitHub -> Direct override -> Archive
 DL_SRCS=("apkmirror" "uptodown" "github" "direct" "archive")
 
-if [ "${GITHUB_TOKEN-}" ]; then GH_HEADER="Authorization: token ${GITHUB_TOKEN}"; else GH_HEADER=; fi
+if [ "${GH_TOKEN-}" ]; then GH_HEADER="Authorization: token ${GH_TOKEN}"; else GH_HEADER=; fi
+if [ "${GH_REPO-}" ]; then GITHUB_REPOSITORY="${GH_REPO}"; fi
 NEXT_VER_CODE=${NEXT_VER_CODE:-$(date +'%Y%m%d')}
 OS=$(uname -o)
 
