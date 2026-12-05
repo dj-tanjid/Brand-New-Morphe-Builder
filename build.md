@@ -1,7 +1,11 @@
 📱 » **Google-Photos-Akash** (arm64-v8a): `8.2.1.1030301731`    
+📱 » **Pixel-Camera-Basic-Akshayykadam** (all): `11.1.040.982810059.19`    
+📱 » **Pixel-Camera-Pro-Akshayykadam** (all): `11.1.040.982810059.19`    
 📱 » **Proton-VPN-HXReborn** (all): `5.21.57.0`    
 📱 » **Reddit-Morphe** (all): `2026.49.0`    
 📱 » **TeraBox-HXReborn** (arm64-v8a): `4.29.5`    
+📱 » **Twitter-Piko** (all): `12.46.1-prod.01`    
+📱 » **X-Piko** (all): `12.46.1-prod.01`    
 📱 » **YT-Music-Morphe** (arm64-v8a): `9.47.52`    
 📱 » **YouTube-Morphe** (arm64-v8a): `21.47.483-SECONDARY`    
 
@@ -17,9 +21,11 @@
   
 Patches and CLI Sources :
   
-> ⚙️ » Patches: `Akash-Sriram/morphe-google-photos/patches-1.20.0-dev.3.mpp` ([Changelog](https://github.com/Akash-Sriram/morphe-google-photos/releases/tag/v1.20.0-dev.3))
- ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.97.0.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.97.0))
- ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.5.0.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.5.0))
+> ⚙️ » Patches: `Akash-Sriram/morphe-google-photos/patches-1.20.0-dev.4.mpp` ([Changelog](https://github.com/Akash-Sriram/morphe-google-photos/releases/tag/v1.20.0-dev.4))
+ ⚙️ » Patches: `Akshayykadam/Pixel-Camera/morphe-patches-pixelcamera-1.1.5.mpp` ([Changelog](https://github.com/Akshayykadam/Pixel-Camera/releases/tag/1.1.5))
+ ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.98.0-dev.4.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.98.0-dev.4))
+ ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.6.0-dev.1.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.6.0-dev.1))
+ ⚙️ » Patches: `crimera/piko/patches-3.12.0-dev.8.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.12.0-dev.8))
   
 > ⚙️ » CLI: `MorpheApp/morphe-desktop-2.6.3-all.jar`
   
@@ -32,6 +38,4 @@ Skipped:
  ⚙️ » Patches: `jasonwu1994/Gboard-patches/patches-4.7.0.mpp` ([Changelog](https://github.com/jasonwu1994/Gboard-patches/releases/tag/v4.7.0))
  ⚙️ » Patches: `bearinmindcat/morphe-patches/patches-2.10.4.mpp` ([Changelog](https://github.com/bearinmindcat/morphe-patches/releases/tag/v2.10.4))
  ⚙️ » Patches: `SysAdminDoc/HushGram/patches-0.0.23.mpp` ([Changelog](https://github.com/SysAdminDoc/HushGram/releases/tag/v0.0.23))
- ⚙️ » Patches: `Akshayykadam/Pixel-Camera/morphe-patches-pixelcamera-1.1.4.mpp` ([Changelog](https://github.com/Akshayykadam/Pixel-Camera/releases/tag/1.1.4))
- ⚙️ » Patches: `SysAdminDoc/HushThreads/patches-0.0.18.mpp` ([Changelog](https://github.com/SysAdminDoc/HushThreads/releases/tag/v0.0.18))  
- ⚙️ » Patches: `crimera/piko/patches-3.12.0-dev.7.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.12.0-dev.7))          
+ ⚙️ » Patches: `SysAdminDoc/HushThreads/patches-0.0.18.mpp` ([Changelog](https://github.com/SysAdminDoc/HushThreads/releases/tag/v0.0.18))    
