@@ -50,9 +50,9 @@ jobs:
           PYTHONUNBUFFERED: 1
           UPDATE_REPO_PAT: ${{ secrets.UPDATE_REPO_PAT }}
         run: |
-          if [ -f "config.json" ]; then 
+          if [ -f "config.json" ]; then
             stdbuf -o0 bash ./build.sh config.json
-          else 
+          else
             stdbuf -o0 bash ./build.sh config.toml
           fi
 
@@ -64,7 +64,7 @@ jobs:
           cat build.md >> "$GITHUB_OUTPUT"
           echo "${DELIM}" >> "$GITHUB_OUTPUT"
           cp -f build.md build.tmp
-      
+
       - name: Upload release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -72,6 +72,20 @@ jobs:
           BODY: ${{ steps.get_output.outputs.BUILD_LOG }}
         run: |
           ls -lh ./build/*
+          MAX_BYTES=2147483648
+          for f in ./build/*; do
+            [ -f "$f" ] || continue
+            size=$(stat -c%s "$f")
+            if (( size >= MAX_BYTES )); then
+              human_size=$(numfmt --to=iec "$size" 2>/dev/null || echo "${size} bytes")
+              echo "::warning::Skipping $f ($human_size / $size bytes >= 2 GiB GitHub release asset limit)"
+              rm -f "$f"
+            fi
+          done
+          if [ -z "$(ls -A1 ./build)" ]; then
+            echo "::error::No uploadable assets remain after filtering files over 2 GiB."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Morphe x TanJid R${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}" --notes "$BODY"
             gh release upload "$TAG" ./build/* --clobber
@@ -112,9 +126,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-      
+
           git add build.md *-update.json
-      
+
           if ! git diff --cached --quiet; then
             git commit -m "Bump version ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}"
             git push origin HEAD:update
