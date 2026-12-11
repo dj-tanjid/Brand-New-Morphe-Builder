@@ -1,7 +1,6 @@
-📱 » **Discord-Bettercord** (arm64-v8a): `355.10 - Stable`    
 📱 » **Gboard-Jason** (arm64-v8a): `18.8.3.1022711984-release-arm64-v8a`    
 📱 » **Proton-VPN-HXReborn** (all): `5.21.57.0`    
-📱 » **Reddit-Morphe** (all): `2026.49.0`    
+📱 » **Reddit-Morphe** (all): `2026.50.0`    
 📱 » **TeraBox-HXReborn** (arm64-v8a): `4.30.0`    
 📱 » **YT-Music-Morphe** (arm64-v8a): `9.49.53`    
 📱 » **YouTube-Morphe** (arm64-v8a): `21.49.127-SECONDARY`    
@@ -18,20 +17,20 @@
   
 Patches and CLI Sources :
   
-> ⚙️ » Patches: `Kevz-ozz/Bettercord-Patches/patches-0.0.12.mpp` ([Changelog](https://github.com/Kevz-ozz/Bettercord-Patches/releases/tag/v0.0.12))
- ⚙️ » Patches: `jasonwu1994/Gboard-patches/patches-5.0.1-dev.1.mpp` ([Changelog](https://github.com/jasonwu1994/Gboard-patches/releases/tag/v5.0.1-dev.1))
- ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.103.0-dev.1.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.103.0-dev.1))
- ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.6.0-dev.9.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.6.0-dev.9))
+> ⚙️ » Patches: `jasonwu1994/Gboard-patches/patches-5.0.1.mpp` ([Changelog](https://github.com/jasonwu1994/Gboard-patches/releases/tag/v5.0.1))
+ ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.103.0-dev.3.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.103.0-dev.3))
+ ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.6.0-dev.10.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.6.0-dev.10))
   
-> ⚙️ » CLI: `MorpheApp/morphe-desktop-2.6.3-all.jar`
+> ⚙️ » CLI: `MorpheApp/morphe-desktop-2.7.0-all.jar`
   
 
 Skipped:  
 > ⚙️ » Patches: `rushiranpise/morphe-patches/patches-1.23.1.mpp` ([Changelog](https://github.com/rushiranpise/morphe-patches/releases/tag/v1.23.1))
+> ⚙️ » Patches: `Kevz-ozz/Bettercord-Patches/patches-0.0.12.mpp` ([Changelog](https://github.com/Kevz-ozz/Bettercord-Patches/releases/tag/v0.0.12))
 > ⚙️ » Patches: `SysAdminDoc/HushMessenger/patches-0.32.0.mpp` ([Changelog](https://github.com/SysAdminDoc/HushMessenger/releases/tag/v0.32.0))
 > ⚙️ » Patches: `SysAdminDoc/HushFacebook/patches-0.27.0.mpp` ([Changelog](https://github.com/SysAdminDoc/HushFacebook/releases/tag/v0.27.0))
  ⚙️ » Patches: `bearinmindcat/morphe-patches/patches-2.10.4.mpp` ([Changelog](https://github.com/bearinmindcat/morphe-patches/releases/tag/v2.10.4))
  ⚙️ » Patches: `Akash-Sriram/morphe-google-photos/patches-1.20.0-dev.7.mpp` ([Changelog](https://github.com/Akash-Sriram/morphe-google-photos/releases/tag/v1.20.0-dev.7))
  ⚙️ » Patches: `SysAdminDoc/HushGram/patches-0.0.24.mpp` ([Changelog](https://github.com/SysAdminDoc/HushGram/releases/tag/v0.0.24))
  ⚙️ » Patches: `SysAdminDoc/HushThreads/patches-0.0.19.mpp` ([Changelog](https://github.com/SysAdminDoc/HushThreads/releases/tag/v0.0.19))
- ⚙️ » Patches: `crimera/piko/patches-3.12.0.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.12.0))        
+ ⚙️ » Patches: `crimera/piko/patches-3.12.0.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.12.0))          
