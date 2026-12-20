@@ -197,14 +197,13 @@ get_prebuilts() {
 				tag_name=v${tag_name%.*}
 			fi
 		fi
-		
+
 		local cl_str=""
 		if [ "$host" = "gitlab" ]; then
 			cl_str="⚙️ » Patches: \`${clean_src}/${name}\` ([Changelog](https://gitlab.com/${clean_src}/-/releases/${tag_name}))"
 		else
 			cl_str="⚙️ » Patches: \`${clean_src}/${name}\` ([Changelog](https://github.com/${clean_src}/releases/tag/${tag_name}))"
 		fi
-		
 		if ! grep -qF "${file}|" "${TEMP_DIR}/patches_cl_map.tsv" 2>/dev/null; then
 			printf '%s|%s\n' "$file" "$cl_str" >>"${TEMP_DIR}/patches_cl_map.tsv"
 		fi
@@ -732,7 +731,7 @@ def is_arch_compat(row_arch, target_arch):
 class Scraper:
     def __init__(self):
         self.session = None
-        self.current_browser = "chrome120"
+        self.current_browser = "chrome"
         
     def _create_session(self, browser):
         sess = cffi_requests.Session(impersonate=browser)
@@ -792,8 +791,8 @@ class Scraper:
                 return False
 
             self.clear_state()
-            self.current_browser = "chrome120"
-            sess = self._create_session("chrome120")
+            self.current_browser = "chrome"
+            sess = self._create_session("chrome")
             
             if isinstance(cookies, dict):
                 for k, v in cookies.items():
@@ -842,7 +841,7 @@ class Scraper:
                 pass
 
         self.clear_state()
-        browsers = ["chrome124", "chrome120", "edge99", "safari15_5", "chrome116", "chrome110"]
+        browsers = ["chrome", "chrome152", "chrome150", "chrome146", "chrome142", "safari", "firefox"]
         random.shuffle(browsers)
         
         for browser in browsers:
@@ -1324,6 +1323,8 @@ def main():
 
         def find_version(match_code=True):
             clean_target_v = re.sub(r'-(all|arm64-v8a|armeabi-v7a|arm-v7a|x86_64|x86)$', '', version, flags=re.I).strip()
+            norm_v = version.replace(" ", "").lower()
+            norm_clean = clean_target_v.replace(" ", "").lower()
             for i in range(1, 21):
                 _, r = scraper.get_soup(f"{url}/apps/{data_code}/versions/{i}")
                 if not r or not r.text: continue
@@ -1333,7 +1334,8 @@ def main():
                     continue
                 for entry in data:
                     entry_ver = entry.get("version", "").strip()
-                    if entry_ver == version or entry_ver == clean_target_v:
+                    norm_entry = entry_ver.replace(" ", "").lower()
+                    if entry_ver in (version, clean_target_v) or norm_entry in (norm_v, norm_clean):
                         if match_code and version_code and str(entry.get("versionCode", "")) != str(version_code):
                             continue
                         return entry.get("versionURL", {}), (entry.get("kindFile") == "xapk")
@@ -1700,7 +1702,7 @@ build_rv() {
 		for dl_p in "${DL_SRCS[@]}"; do
 			if [[ -z "${args[${dl_p}_dlurl]:-}" ]]; then continue; fi
 			pr "Downloading '${table}' from '${dl_p}'"
-			if ! isoneof "$dl_p" "${tried_dl[@]}"; then
+			if [[ "$dl_p" == "archive" ]] && ! isoneof "$dl_p" "${tried_dl[@]}"; then
 				if ! get_${dl_p}_resp "${args[${dl_p}_dlurl]}"; then
 					epr "ERROR: Could not get '${table}' from '${dl_p}'"
 					continue
@@ -1774,7 +1776,6 @@ build_rv() {
 	local microg_patch
 	microg_patch=$(grep "^Name: " <<<"$list_patches" | grep -i "gmscore\|microg" | head -1 || :)
 	microg_patch=${microg_patch#*: }
-	
 	if [[ -n "$microg_patch" && "${p_patcher_args[*]}" =~ "$microg_patch" ]]; then
 		wpr "You cant include/exclude microg patch as that's done by rvmm builder automatically."
 		p_patcher_args=("${p_patcher_args[@]//-[ei] ${microg_patch}/}")
