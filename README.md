@@ -10,7 +10,7 @@
 [![Build Workflow](https://img.shields.io/github/actions/workflow/status/dj-tanjid/Brand-New-Morphe-Builder/ci.yml?label=Build%20Status&logo=githubactions&logoColor=white)](../../actions/workflows/ci.yml)
 [![GitHub License](https://img.shields.io/github/license/dj-tanjid/Brand-New-Morphe-Builder?logo=github&label=License&color=blue)](https://github.com/dj-tanjid/Brand-New-Morphe-Builder/blob/main/LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/dj-tanjid/Brand-New-Morphe-Builder?label=Latest%20Release&logo=android&color=success)](../../releases/latest)
-[![GitHub Downloads](https://img.shields.io/github/downloads/dj-tanjid/Brand-New-Morphe-Builder/total?logo=github&label=Downloads&color=orange)](https://github.com/dj-tanjid/Brand-New-Morphe-Builder/releases)
+[![GitHub Downloads](https://img.shields.io/github/downloads/dj-tanjid/Brand-New-Morphe-Builder/total?logo=github&label=Downloads&color=orange)](../../releases)
 
 </div>
 
@@ -21,19 +21,21 @@
 
 ## 🌟 Features & Advanced Engineering
 
-* **Selective Differential CI & External Cron Support:** Automated `ci.yml` workflow (triggerable manually or via `cron-job.org`) checks enabled apps against the latest `build.md`, builds only apps whose patch sources have new releases, and defers changelog logging until compilation succeeds so failed builds are automatically retried.
+* **Selective Differential CI & External Cron Support:** Automated `ci.yml` workflow (triggered manually or on a reliable schedule via `cron-job.org`) compares enabled apps against `build.md` using full `owner/repo/filename` disambiguation, compiles only apps with new patch releases, and defers changelog logging via `patches_cl_map.tsv` until compilation succeeds so failed builds automatically retry on the next run.
+* **2 GiB GitHub Release Asset Guard:** Automatically detects and skips oversized compiled binaries (`>= 2 GiB`, such as universal split camera builds) with an Actions warning before release upload, ensuring one oversized APK never aborts the rest of the release or corrupts module OTA `*-update.json` metadata.
+* **6-Tier Fallback Download Engine:** Automatically resolves APK/split-bundle assets through a resilient cascading pipeline: $\text{APKMirror} \longrightarrow \text{Uptodown} \longrightarrow \text{GitHub Releases} \longrightarrow \text{Direct DL} \longrightarrow \text{Archive.org} \longrightarrow \text{APKPure (apkeep)}$
+* **Automatic APKPure (`apkeep`) Last-Resort Fallback:** When upstream mirrors are Cloudflare-blocked or lack a release, the builder automatically fetches `EFForg/apkeep` on demand, normalizes spaced-hyphen versions (e.g., `359.20 - Stable`), downloads arch-specific `.apk`/`.xapk` packages, and verifies original developer signatures before patching—with zero `config.toml` changes required.
+* **Byparr (Camoufox) & Modern `curl_cffi` Scraping Backend:** Powered by `ghcr.io/thephaseless/byparr` (Camoufox) over the FlareSolverr-compatible `/v1` API with direct HTML reuse and fingerprint-matched cookie syncing, APKMirror app-page pre-scanning (avoiding strict `/?s=` search challenges), rolling `curl_cffi` browser profiles (`chrome`, `safari`, `firefox`), and hardened Uptodown scraping with whitespace normalization, `fileID` fallback, and Turnstile detection.
 * **Native Bundle Processing:** Feeds `.apkm`, `.xapk`, and `.zip` split bundles directly into Morphe CLI `2.0.0+` with absolute path resolution, eliminating external `APKEditor.jar` dependencies for faster, safer merges.
-* **Pristine Signature Preservation (`include-stock = "split"`):** Guarantees original developer signatures (Google, Meta, Discord) remain 100% untouched inside root modules, preventing Google Play Services `PackageVerificationRslt` crashes and `INSTALL_FAILED_DUPLICATE_PERMISSION` errors.
-* **Twitter/X Legacy vs. NewX Auto-Filter:** Automatically inspects the target `com.twitter.android` version when patching unified `crimera/piko` bundles and disables conflicting pre-v12 legacy or `NewX:` patches before compilation.
-* **Safe Quoted Module Metadata:** Properly quotes `PKG_VER` in module `config` files and formats `module.prop` fields so apps with spaces in their version names (e.g., Discord `355.10 - Stable`) mount reliably across reboots.
+* **Pristine Signature Preservation (`include-stock = "split"`):** Guarantees original developer signatures (Google, Meta, Discord) remain 100% untouched inside root modules for both split bundles and standalone APKs, preventing Google Play Services `PackageVerificationRslt` crashes, `INSTALL_FAILED_DUPLICATE_PERMISSION` errors, and KernelSU/Magisk version mismatches.
+* **Smart Twitter/X & Multi-MicroG Patch Handling:** Automatically detects Twitter/X version (`< v12` vs. `>= v12`) on unified `crimera/piko` bundles to disable conflicting Legacy or `NewX:` patches, and safely selects a single microG/GmsCore patch when bundles expose multiple microG options (such as Google Maps).
+* **Safe Quoted Module Metadata:** Properly quotes `PKG_VER` in module `config` files and formats `module.prop` fields so apps with spaces in their version names (e.g., Discord `359.20 - Stable`) mount reliably across reboots.
 * **Strict `.mpp` Asset Filtering:** Filters GitHub and GitLab release assets strictly to `.mpp` patch bundles, preventing auxiliary checksum or changelog files from breaking toolchain downloads.
 * **Smart Post-Patch Architecture Stripping:** Dynamically strips unnecessary ABI folders (`x86`, `armeabi-v7a`) from the final patched output while preserving strict 4-byte/16KB `zipalign` boundaries and reducing module bloat.
-* **5-Tier Fallback Download Engine:** Automatically resolves APK assets via a cascading pipeline: $\text{APKMirror} \longrightarrow \text{Uptodown} \longrightarrow \text{GitHub Releases} \longrightarrow \text{Direct DL} \longrightarrow \text{Archive.org}$
-* **Autonomous Python Scraping Backend:** Cloudflare-resilient downloading engine natively powered by `curl_cffi` and local Docker solver integration.
 * **Dual-Host Toolchain Fetching (`github:` & `gitlab:`):** Dynamically pulls patch bundles and CLI binaries across GitHub Releases and GitLab APIs using uniform URI prefixes.
 * **Multi-Bundle Compilation:** Merges multiple independent patch sets into a single, cohesive patching run.
 * **Version Code & Suffix Targeting:** Allows specifying an exact `version-code` or target release suffix in `config.toml`, forcefully pinning specific builds and bypassing ambiguous version numbering.
-* **AAPT2 Badging & Auto-Force:** Extracts true `versionName` attributes directly from downloaded binaries (with SIGPIPE-safe handling) and automatically forces compilation through patch version mismatches.
+* **AAPT2 Badging, Package Fallbacks & Auto-Force:** Extracts true `versionName` attributes directly from downloaded binaries (supporting `base.apk` and APKPure `${pkg_name}.apk` XAPK layouts with SIGPIPE-safe handling), gracefully falls back across sources when package resolution returns `UNKNOWN`, and automatically forces compilation through patch version mismatches.
 * **Multi-Architecture Matrix Compilation (`arch = "both"`):** Packages architecture-tailored APKs and universal root modules (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
 
 ---
@@ -49,7 +51,7 @@
 | **Discord** | Bettercord / Venus | Non-Root APK + Root Module |
 | **Twitter / X** | Piko / Piko-NewX | Non-Root APK |
 | **Instagram** | SysAdminDoc / Piko | Non-Root APK + Root Module |
-| **Facebook & Messenger** | SysAdminDoc / De-Vanced / Froggo / Andrew | Non-Root APK + Root Module |
+| **Facebook & Messenger** | SysAdminDoc / De-Vanced / Froggo / Andrew / Rushi | Non-Root APK + Root Module |
 | **Threads** | SysAdminDoc / Chiggi | Non-Root APK + Root Module |
 | **Google Maps & Waze** | BearInMindCat | Non-Root APK + Root Module |
 | **Pixel Camera (Pro & Basic)** | Akshayykadam | Non-Root APK |
@@ -72,14 +74,14 @@
 ### Root Users (Magisk / KernelSU / APatch)
 1. Flash the generated `.zip` module from the [Releases Page](../../releases/latest) in your root manager.
 2. The module automatically handles base installation, library extraction, and mounting without requiring a reboot. Native detection is included for `rvmm-zygisk-mount` to prevent mount conflicts.
-3. *(Optional)* Use [zygisk-detach](https://github.com/j-hc/zygisk-detach) to detach YouTube and YT Music from Google Play Store auto-updates.
+3. *(Optional)* Use [zygisk-detach](https://github.com/j-hc/zygisk-detach) or [HMA-OSS](https://github.com/frknkrc44/HMA-OSS/releases) to detach patched modules from Google Play Store auto-updates.
 
 ---
 
 ## 🛠️ Build Your Own
 
 1. Fork this repository.
-2. If accessing private patch repositories, add a Personal Access Token as **`UPDATE_REPO_PAT`** in **Settings** &rarr; **Secrets and variables** &rarr; **Actions**.
+2. If accessing private patch repositories, add a Personal Access Token as **`UPDATE_REPO_PAT`** in **Settings** &rarr; **Secrets and variables** &rarr; **Actions**. *(The Byparr Cloudflare solver container and `apkeep` fallback binary are provisioned automatically during workflow runs.)*
 3. Adjust build selections in [`config.toml`](./config.toml). See [`CONFIG.md`](./CONFIG.md) for full syntax details.
 4. Trigger a build from the **Actions** tab:
    * **Build Modules (`build.yml`):** Full build of all `enabled = true` apps in `config.toml`.
@@ -93,6 +95,10 @@
 * [j-hc](https://github.com/j-hc) : Original creator of the ReVanced Magisk module builder.
 * [Morphe Team](https://github.com/MorpheApp) : Morphe patcher framework, CLI, and base integrations.
 * [ReVanced Team](https://github.com/ReVanced) : Original bytecode manipulation engine and patch foundations.
+* [ThePhaseless (Byparr)](https://github.com/ThePhaseless/Byparr) : Camoufox-powered Cloudflare/anti-bot solver used in the CI scraping pipeline.
+* [Electronic Frontier Foundation (apkeep)](https://github.com/EFForg/apkeep) : Standalone CLI APK/XAPK downloader powering the automatic APKPure fallback tier.
+* [lexiforest (curl_cffi)](https://github.com/lexiforest/curl_cffi) : Browser TLS/JA3 and HTTP/2 impersonation library powering the Python download engine.
+* [Furkan Karcıoğlu (HMA-OSS)](https://github.com/frknkrc44/HMA-OSS) : Zygisk module for hiding app lists and detaching root modules from Play Store updates.
 * [Matthew Parker (SysAdminDoc)](https://github.com/SysAdminDoc) : HushFacebook, HushMessenger, HushThreads, and HushGram patches.
 * [Kevz-ozz](https://github.com/Kevz-ozz) : Bettercord patches for Discord.
 * [VenusIsJaded](https://github.com/VenusIsJaded) : Venus patches for Discord.
@@ -101,7 +107,7 @@
 * [SatanMerde](https://github.com/SatanMerde) : D-moniakPatches for Claude, DeepL, Speedtest, and Turbo VPN.
 * [HXReborn](https://github.com/hxreborn) : Morphe patches for Proton VPN and TeraBox.
 * [Rahaatul](https://github.com/rahaaatul) : Morphe patches for Proton VPN.
-* [Rushi Ranpise](https://github.com/rushiranpise) : Morphe patches for utility tools and VPNs.
+* [Rushi Ranpise](https://github.com/rushiranpise) : Morphe patches for utility tools, Messenger, and VPNs.
 * [Aaron Veil (anddea)](https://github.com/anddea) : ReVanced Extended patches.
 * [Akshay Kadam (Akshayykadam)](https://github.com/Akshayykadam) : Pixel Camera optimization patches.
 * [Jason Wu](https://github.com/jasonwu1994) : Gboard optimization patches.
