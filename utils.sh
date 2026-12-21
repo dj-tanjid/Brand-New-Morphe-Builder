@@ -735,15 +735,7 @@ class Scraper:
         
     def _create_session(self, browser):
         sess = cffi_requests.Session(impersonate=browser)
-        sess.headers.update({
-            "Accept-Language": "en-US,en;q=0.9",
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "Upgrade-Insecure-Requests": "1"
-        })
+        sess.headers.update({"Accept-Language": "en-US,en;q=0.9"})
         return sess
 
     def save_state(self):
@@ -783,11 +775,13 @@ class Scraper:
             log(f"Attempting Cloudflare solve via local API for {url}...")
             resp = requests.get(f"{SOLVER_URL}/cookies", params={"url": url}, timeout=60)
             if resp.status_code != 200:
+                log(f"Cloudflare solver returned HTTP {resp.status_code}")
                 return False
             data = resp.json()
             cookies = data.get("cookies", {})
             user_agent = data.get("user_agent")
             if not cookies or not user_agent:
+                log("Cloudflare solver returned empty cookies or user_agent.")
                 return False
 
             self.clear_state()
@@ -807,7 +801,8 @@ class Scraper:
             self.save_state()
             log("Cloudflare bypass cookies synchronized successfully.")
             return True
-        except Exception:
+        except Exception as e:
+            log(f"Cloudflare solver error: {e}")
             return False
 
     def is_challenge(self, r):
@@ -820,7 +815,10 @@ class Scraper:
         headers = {"Referer": referer} if referer else {}
         time.sleep(random.uniform(1.5, 3.0))
         
-        if not force_solve and (self.load_state() or self.session):
+        if not force_solve:
+            if not (self.load_state() or self.session):
+                self.current_browser = "chrome"
+                self.session = self._create_session("chrome")
             try:
                 r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
                 if not self.is_challenge(r):
@@ -829,9 +827,7 @@ class Scraper:
             except Exception:
                 pass
 
-        if force_solve or self._solve_via_docker_service(url):
-            if force_solve:
-                self._solve_via_docker_service(url)
+        if self._solve_via_docker_service(url) and self.session:
             try:
                 r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
                 if not self.is_challenge(r):
@@ -1050,6 +1046,7 @@ def main():
         elif "facebook" in url: resolved_pkg = "com.facebook.katana"
         elif "threads" in url: resolved_pkg = "com.instagram.barcelona"
         elif "instagram" in url: resolved_pkg = "com.instagram.android"
+        elif "waze" in url: resolved_pkg = "com.waze"
 
         soup, r = scraper.get_soup(url)
         if r and r.text:
@@ -1094,47 +1091,44 @@ def main():
             s = s.lower()
             return "beta" in s or "alpha" in s or "lite" in s
 
-        search_url = f"{url.rstrip('/')}/?s={search_term}"
-        log(f"Searching APKMirror via exact path: {search_url}")
-        soup_search, _ = scraper.get_soup(search_url)
-        
-        if soup_search:
-            for a in soup_search.select("a.fontBlack[href*='-release/']"):
+        def extract_release_url(soup_obj, require_cat=True):
+            exact = None
+            fallback = None
+            if not soup_obj:
+                return None
+            for a in soup_obj.select("a.fontBlack[href*='-release/']"):
                 href = a.get("href", "")
+                if require_cat and f"/{cat}/" not in href:
+                    continue
                 txt = a.get_text(strip=True)
                 clean_slug = re.sub(r'[^a-zA-Z0-9]', '', href.lower())
                 clean_txt = re.sub(r'[^a-zA-Z0-9]', '', txt.lower())
-                if f"/{cat}/" in href:
-                    if clean_target_full in clean_slug or clean_target_full in clean_txt:
-                        exact_release_url = urljoin("https://www.apkmirror.com", href)
-                        break
-                    if release_url is None and (clean_target in clean_slug or clean_target in clean_txt):
-                        if req_suffix and not is_beta_or_alpha(req_suffix) and is_beta_or_alpha(clean_slug):
-                            continue
-                        release_url = urljoin("https://www.apkmirror.com", href)
-                        
-        release_url = exact_release_url or release_url
-                    
+                if clean_target_full in clean_slug or clean_target_full in clean_txt:
+                    exact = urljoin("https://www.apkmirror.com", href)
+                    break
+                if fallback is None and (clean_target in clean_slug or clean_target in clean_txt):
+                    if req_suffix and not is_beta_or_alpha(req_suffix) and is_beta_or_alpha(clean_slug):
+                        continue
+                    fallback = urljoin("https://www.apkmirror.com", href)
+            return exact or fallback
+
+        base_url = f"{url.rstrip('/')}/"
+        search_url = base_url
+        log(f"Checking APKMirror app page: {base_url}")
+        soup_base, _ = scraper.get_soup(base_url)
+        release_url = extract_release_url(soup_base, require_cat=True)
+
+        if not release_url:
+            search_url = f"{url.rstrip('/')}/?s={search_term}"
+            log(f"Searching APKMirror via exact path: {search_url}")
+            soup_search, _ = scraper.get_soup(search_url, referer=base_url)
+            release_url = extract_release_url(soup_search, require_cat=True)
+
         if not release_url:
             log("APKMirror release URL not found via path search, trying global search...")
-            global_search_url = f"https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s={cat}+{search_term}"
-
-            soup_search, _ = scraper.get_soup(global_search_url)
-            if soup_search:
-                for a in soup_search.select("a.fontBlack[href*='-release/']"):
-                    txt = a.get_text(strip=True)
-                    href = a.get("href", "")
-                    clean_slug = re.sub(r'[^a-zA-Z0-9]', '', href.lower())
-                    clean_txt = re.sub(r'[^a-zA-Z0-9]', '', txt.lower())
-                    if clean_target_full in clean_slug or clean_target_full in clean_txt:
-                        exact_release_url = urljoin("https://www.apkmirror.com", href)
-                        break
-                    if release_url is None and (clean_target in clean_slug or clean_target in clean_txt):
-                        if req_suffix and not is_beta_or_alpha(req_suffix) and is_beta_or_alpha(clean_slug):
-                            continue
-                        release_url = urljoin("https://www.apkmirror.com", href)
-
-            release_url = exact_release_url or release_url
+            search_url = f"https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s={cat}+{search_term}"
+            soup_search, _ = scraper.get_soup(search_url, referer=base_url)
+            release_url = extract_release_url(soup_search, require_cat=False)
 
         if not release_url:
             log("APKMirror release URL not found.")
@@ -1264,6 +1258,7 @@ def main():
         elif "facebook" in url: resolved_pkg = "com.facebook.katana"
         elif "threads" in url: resolved_pkg = "com.instagram.barcelona"
         elif "instagram" in url: resolved_pkg = "com.instagram.android"
+        elif "waze" in url: resolved_pkg = "com.waze"
 
         soup, _ = scraper.get_soup(f"{url}/download")
         if soup:
@@ -1320,51 +1315,78 @@ def main():
             
         ver_url_data = None
         is_bundle = False
+        entry_file_id = None
 
         def find_version(match_code=True):
             clean_target_v = re.sub(r'-(all|arm64-v8a|armeabi-v7a|arm-v7a|x86_64|x86)$', '', version, flags=re.I).strip()
             norm_v = version.replace(" ", "").lower()
             norm_clean = clean_target_v.replace(" ", "").lower()
             for i in range(1, 21):
-                _, r = scraper.get_soup(f"{url}/apps/{data_code}/versions/{i}")
+                _, r = scraper.get_soup(f"{url}/apps/{data_code}/versions/{i}", referer=f"{url}/versions")
                 if not r or not r.text: continue
                 try:
                     data = json.loads(r.text).get("data", [])
                 except Exception:
                     continue
+                if not data:
+                    break
                 for entry in data:
-                    entry_ver = entry.get("version", "").strip()
+                    entry_ver = str(entry.get("version", "")).strip()
                     norm_entry = entry_ver.replace(" ", "").lower()
                     if entry_ver in (version, clean_target_v) or norm_entry in (norm_v, norm_clean):
                         if match_code and version_code and str(entry.get("versionCode", "")) != str(version_code):
                             continue
-                        return entry.get("versionURL", {}), (entry.get("kindFile") == "xapk")
-            return None, False
+                        f_id = entry.get("fileID") or entry.get("fileId")
+                        return entry.get("versionURL", {}), (str(entry.get("kindFile", "")).lower() == "xapk"), (str(f_id) if f_id else None)
+            return None, False, None
 
-        ver_url_data, is_bundle = find_version(match_code=True)
+        ver_url_data, is_bundle, entry_file_id = find_version(match_code=True)
         if not ver_url_data and version_code:
-            ver_url_data, is_bundle = find_version(match_code=False)
+            ver_url_data, is_bundle, entry_file_id = find_version(match_code=False)
 
         if not ver_url_data:
             log(f"Uptodown version {version} not found.")
             sys.exit(1)
 
-        ver_url = f"{ver_url_data.get('url', '')}/{ver_url_data.get('extraURL', '')}/{ver_url_data.get('versionID', '')}"
-        soup_ver, _ = scraper.get_soup(ver_url)
+        def build_ver_url(vdata):
+            if isinstance(vdata, str):
+                return vdata.strip()
+            if isinstance(vdata, dict):
+                parts = [
+                    str(vdata.get("url", "")).strip("/"),
+                    str(vdata.get("extraURL", "")).strip("/"),
+                    str(vdata.get("versionID", "")).strip("/"),
+                ]
+                return "/".join(p for p in parts if p)
+            return ""
+
+        ver_url = build_ver_url(ver_url_data)
+        if not ver_url:
+            log("Uptodown version URL could not be constructed.")
+            sys.exit(1)
+
+        dl_page_url = ver_url
+        soup_ver, _ = scraper.get_soup(ver_url, referer=f"{url}/versions")
         if not soup_ver: sys.exit(1)
         
         btn_variants = soup_ver.select_one(".button.variants")
+        matched_id = None
 
         if btn_variants and (data_version := btn_variants.get("data-version")):
             base_url = url.rsplit("/", 1)[0]
-            _, r_files = scraper.get_soup(f"{base_url}/app/{data_code}/version/{data_version}/files")
-            files_html = json.loads(r_files.text).get("content", "") if r_files else ""
+            _, r_files = scraper.get_soup(f"{base_url}/app/{data_code}/version/{data_version}/files", referer=ver_url)
+            files_html = ""
+            if r_files and r_files.text:
+                try:
+                    files_html = json.loads(r_files.text).get("content", "")
+                except Exception:
+                    files_html = ""
             soup_files = BeautifulSoup(files_html, 'html.parser')
             content = soup_files.select_one(".content")
             
-            matched_id = None
             first_id = None
             first_is_bundle = False
+            node_arch = ""
             if content:
                 for child in content.children:
                     if not getattr(child, "name", None): continue
@@ -1392,15 +1414,54 @@ def main():
                 is_bundle = first_is_bundle
 
             if matched_id:
-                soup_ver, _ = scraper.get_soup(f"{url}/download/{matched_id}-x")
+                dl_page_url = f"{url}/download/{matched_id}-x"
+                soup_ver, _ = scraper.get_soup(dl_page_url, referer=ver_url)
 
-        dl_btn = soup_ver.select_one("#detail-download-button") if soup_ver else None
-        if not dl_btn or "data-url" not in dl_btn.attrs:
-            log("Uptodown download button missing.")
+        def extract_uptodown_dl(soup_obj):
+            if not soup_obj:
+                return None
+            btn = (
+                soup_obj.select_one("#detail-download-button[data-url]")
+                or soup_obj.select_one("button.download[data-url]")
+                or soup_obj.select_one("a.download[data-url]")
+                or soup_obj.select_one("[id*='download'][data-url]")
+                or soup_obj.select_one(".button-group [data-url]")
+            )
+            if btn and btn.get("data-url"):
+                raw = btn["data-url"].strip()
+                if raw.startswith(("http://", "https://")):
+                    return raw
+                return f"https://dw.uptodown.com/dwn/{raw.lstrip('/')}"
+            direct_a = soup_obj.select_one("a[href*='dw.uptodown.com/dwn/']")
+            if direct_a and direct_a.get("href"):
+                return direct_a["href"].strip()
+            m = re.search(r"https://dw\.uptodown\.com/dwn/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+", str(soup_obj))
+            if m:
+                return m.group(0)
+            return None
+
+        final_dl_url = extract_uptodown_dl(soup_ver)
+
+        # Fallback: try direct /download/<fileID>-x page from versions JSON if not yet visited
+        if not final_dl_url and entry_file_id and entry_file_id != matched_id:
+            dl_page_url = f"{url}/download/{entry_file_id}-x"
+            soup_ver, _ = scraper.get_soup(dl_page_url, referer=ver_url)
+            final_dl_url = extract_uptodown_dl(soup_ver)
+
+        # Fallback: retry final download page once with fresh session cookies
+        if not final_dl_url:
+            soup_ver, _ = scraper.get_soup(dl_page_url, referer=ver_url, force_solve=True)
+            final_dl_url = extract_uptodown_dl(soup_ver)
+
+        if not final_dl_url:
+            page_html = str(soup_ver).lower() if soup_ver else ""
+            if "turnstile" in page_html or "ondownloadturnstileapiloaded" in page_html:
+                log("Uptodown download is gated behind Cloudflare Turnstile on this page; falling back to next source.")
+            else:
+                log("Uptodown download button missing.")
             sys.exit(1)
-            
-        dl_url = dl_btn["data-url"]
-        scraper.download(f"https://dw.uptodown.com/dwn/{dl_url}", dest_path, is_bundle, None)
+
+        scraper.download(final_dl_url, dest_path, is_bundle, dl_page_url)
 
 if __name__ == "__main__":
     main()
