@@ -39,8 +39,16 @@ jobs:
           if [ -z "$TAG" ]; then TAG=0; fi
           echo "NEXT_VER_CODE=$((TAG + 1))" >> $GITHUB_OUTPUT
 
-      - name: Start API Solver in background
-        run: docker run -d -p 8000:8000 ghcr.io/sarperavci/cloudflarebypassforscraping:latest
+      - name: Start Cloudflare Solver (Byparr) in background
+        run: |
+          docker run -d --name byparr --shm-size=1g -p 8191:8191 ghcr.io/thephaseless/byparr:latest
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8191/ >/dev/null 2>&1; then
+              echo "Byparr solver is ready."
+              break
+            fi
+            sleep 2
+          done
 
       - name: Build modules/APKs
         env:
@@ -49,6 +57,7 @@ jobs:
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
           PYTHONUNBUFFERED: 1
           UPDATE_REPO_PAT: ${{ secrets.UPDATE_REPO_PAT }}
+          CF_SOLVER_URL: http://localhost:8191
         run: |
           if [ -f "config.json" ]; then
             stdbuf -o0 bash ./build.sh config.json
