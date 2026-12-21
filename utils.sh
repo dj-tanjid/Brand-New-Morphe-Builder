@@ -2166,6 +2166,9 @@ build_rv() {
 					else
 						unzip -j "${stock_file}" '*.apk' -x '*x86_64.apk' -x '*x86.apk' -d "${base_template}/stock/" >/dev/null 2>&1
 					fi
+					if [[ ! -f "${base_template}/stock/base.apk" && -f "${base_template}/stock/${pkg_name}.apk" ]]; then
+						mv -f "${base_template}/stock/${pkg_name}.apk" "${base_template}/stock/base.apk"
+					fi
 				else
 					cp -f "$stock_file" "${base_template}/stock/base.apk"
 				fi
