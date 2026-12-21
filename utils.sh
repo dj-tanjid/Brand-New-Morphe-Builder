@@ -50,7 +50,7 @@ wpr() {
 }
 
 _clean_tmp() {
-	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv
+	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv ./${TEMP_DIR}/apkeep_tmp.*
 }
 
 abort() {
@@ -717,7 +717,7 @@ except ImportError as e:
 COOKIE_JAR = "/tmp/apkmirror_cookies.json"
 BROWSER_CFG = "/tmp/apkmirror_browser.txt"
 UA_CFG = "/tmp/apkmirror_ua.txt"
-SOLVER_URL = os.getenv("CF_SOLVER_URL", "http://localhost:8000")
+SOLVER_URL = os.getenv("CF_SOLVER_URL", "http://localhost:8191")
 
 def is_arch_compat(row_arch, target_arch):
     ra = (row_arch or "").lower()
@@ -770,46 +770,107 @@ class Scraper:
             if os.path.exists(UA_CFG): os.remove(UA_CFG)
         except Exception: pass
 
-    def _solve_via_docker_service(self, url):
-        try:
-            log(f"Attempting Cloudflare solve via local API for {url}...")
-            resp = requests.get(f"{SOLVER_URL}/cookies", params={"url": url}, timeout=60)
-            if resp.status_code != 200:
-                log(f"Cloudflare solver returned HTTP {resp.status_code}")
-                return False
-            data = resp.json()
-            cookies = data.get("cookies", {})
-            user_agent = data.get("user_agent")
-            if not cookies or not user_agent:
-                log("Cloudflare solver returned empty cookies or user_agent.")
-                return False
+    class _SolverResponse:
+        def __init__(self, text, status_code=200, url=""):
+            self.text = text or ""
+            self.status_code = status_code
+            self.url = url
+            self.content = self.text.encode("utf-8", errors="ignore")
 
-            self.clear_state()
-            self.current_browser = "chrome"
-            sess = self._create_session("chrome")
-            
-            if isinstance(cookies, dict):
-                for k, v in cookies.items():
-                    sess.cookies.set(k, v)
-            elif isinstance(cookies, list):
-                for c in cookies:
-                    if isinstance(c, dict) and "name" in c and "value" in c:
+    def _apply_solver_cookies(self, cookies, user_agent):
+        if not cookies and not user_agent:
+            return False
+        self.clear_state()
+        browser = "firefox" if user_agent and "firefox" in user_agent.lower() else "chrome"
+        self.current_browser = browser
+        sess = self._create_session(browser)
+
+        if isinstance(cookies, dict):
+            for k, v in cookies.items():
+                sess.cookies.set(k, v)
+        elif isinstance(cookies, list):
+            for c in cookies:
+                if isinstance(c, dict) and "name" in c and "value" in c:
+                    domain = c.get("domain")
+                    if domain:
+                        try:
+                            sess.cookies.set(c["name"], c["value"], domain=domain)
+                        except Exception:
+                            sess.cookies.set(c["name"], c["value"])
+                    else:
                         sess.cookies.set(c["name"], c["value"])
 
+        if user_agent:
             sess.headers["User-Agent"] = user_agent
-            self.session = sess
-            self.save_state()
-            log("Cloudflare bypass cookies synchronized successfully.")
-            return True
+        self.session = sess
+        self.save_state()
+        return True
+
+    def _solve_via_docker_service(self, url):
+        solver_base = SOLVER_URL.rstrip("/")
+        # 1. Try Byparr / FlareSolverr /v1 API (returns both solved HTML and cookies)
+        try:
+            log(f"Attempting Cloudflare solve via Byparr (/v1) for {url}...")
+            resp = requests.post(
+                f"{solver_base}/v1",
+                json={"cmd": "request.get", "url": url, "maxTimeout": 60000},
+                timeout=75,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                sol = data.get("solution") or {}
+                if data.get("status") == "ok" and sol:
+                    cookies = sol.get("cookies", [])
+                    user_agent = sol.get("userAgent") or sol.get("user_agent") or ""
+                    html = sol.get("response") or ""
+                    sol_status = int(sol.get("status") or 200)
+                    self._apply_solver_cookies(cookies, user_agent)
+                    log("Byparr Cloudflare bypass synchronized successfully.")
+                    return True, self._SolverResponse(html, status_code=sol_status, url=sol.get("url", url))
+                log(f"Byparr solver returned status={data.get('status')}: {data.get('message', '')}")
+            elif resp.status_code not in (404, 405):
+                log(f"Byparr solver returned HTTP {resp.status_code}")
         except Exception as e:
-            log(f"Cloudflare solver error: {e}")
-            return False
+            log(f"Byparr solver error: {e}")
+
+        # 2. Backward-compatible fallback to legacy /cookies API
+        try:
+            resp = requests.get(f"{solver_base}/cookies", params={"url": url}, timeout=60)
+            if resp.status_code == 200:
+                data = resp.json()
+                cookies = data.get("cookies", {})
+                user_agent = data.get("user_agent")
+                if cookies and user_agent:
+                    self._apply_solver_cookies(cookies, user_agent)
+                    log("Cloudflare bypass cookies synchronized successfully (legacy API).")
+                    return True, None
+        except Exception:
+            pass
+
+        return False, None
 
     def is_challenge(self, r):
         if not r: return True
         if r.status_code in (403, 503, 429): return True
         body = (r.text or "").lower()
         return "cf-browser-verification" in body or "just a moment" in body or "attention required" in body
+
+    def _normalize_solver_response(self, r):
+        if not r or not r.text:
+            return r
+        txt = r.text.strip()
+        if txt.startswith("<") and "<pre" in txt.lower():
+            soup_tmp = BeautifulSoup(txt, 'html.parser')
+            pre = soup_tmp.find("pre")
+            if pre:
+                inner = pre.get_text().strip()
+                if inner.startswith(("{", "[")):
+                    try:
+                        json.loads(inner)
+                        return self._SolverResponse(inner, status_code=r.status_code, url=r.url)
+                    except Exception:
+                        pass
+        return r
 
     def get_soup(self, url, referer=None, force_solve=False):
         headers = {"Referer": referer} if referer else {}
@@ -827,14 +888,19 @@ class Scraper:
             except Exception:
                 pass
 
-        if self._solve_via_docker_service(url) and self.session:
-            try:
-                r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
-                if not self.is_challenge(r):
-                    self.save_state()
-                    return BeautifulSoup(r.text, 'html.parser'), r
-            except Exception:
-                pass
+        solved, solver_resp = self._solve_via_docker_service(url)
+        if solved:
+            if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
+                norm_resp = self._normalize_solver_response(solver_resp)
+                return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
+            if self.session:
+                try:
+                    r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
+                    if not self.is_challenge(r):
+                        self.save_state()
+                        return BeautifulSoup(r.text, 'html.parser'), r
+                except Exception:
+                    pass
 
         self.clear_state()
         browsers = ["chrome", "chrome152", "chrome150", "chrome146", "chrome142", "safari", "firefox"]
@@ -874,7 +940,8 @@ class Scraper:
             status = r_file.status_code if r_file else "None"
             log(f"Download attempt returned HTTP {status}. Triggering Cloudflare solver bypass...")
             solve_target = referer if referer else url
-            if self._solve_via_docker_service(solve_target):
+            solved_dl, _ = self._solve_via_docker_service(solve_target)
+            if solved_dl and self.session:
                 if referer:
                     headers["Referer"] = referer
                 try:
@@ -1623,6 +1690,121 @@ dl_direct() {
 get_direct_vers() { cut -d- -f2 <<<"${__DIRECT_APKNAME__:-}"; }
 get_direct_pkg_name() { cut -d- -f1 <<<"${__DIRECT_APKNAME__:-}"; }
 get_direct_resp() { __DIRECT_APKNAME__=$(awk -F/ '{print $NF}' <<<"$1"); }
+
+# -------------------- apkeep (APKPure fallback) --------------------
+get_apkeep() {
+	local apkeep_bin="${TEMP_DIR}/apkeep"
+	if [[ -x "$apkeep_bin" ]]; then return 0; fi
+
+	local machine target_triple
+	machine=$(uname -m)
+	case "$machine" in
+		x86_64|amd64) target_triple="x86_64-unknown-linux-gnu" ;;
+		aarch64|arm64) target_triple="aarch64-unknown-linux-gnu" ;;
+		*)
+			wpr "apkeep binary not available for architecture '${machine}'"
+			return 1
+			;;
+	esac
+
+	local dl_url="https://github.com/EFForg/apkeep/releases/latest/download/apkeep-${target_triple}"
+	pr "Getting '${apkeep_bin}' from '${dl_url}'"
+	if [ -n "${GH_HEADER-}" ]; then
+		_req "$dl_url" "$apkeep_bin" -H "$GH_HEADER" || return 1
+	else
+		_req "$dl_url" "$apkeep_bin" || return 1
+	fi
+	chmod +x "$apkeep_bin"
+	[[ -x "$apkeep_bin" ]]
+}
+
+dl_apkeep() {
+	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-}
+	get_apkeep || return 1
+
+	local apkeep_bin="${TEMP_DIR}/apkeep"
+	local apkeep_arch="$arch"
+	if [[ "$apkeep_arch" == "arm-v7a" ]]; then apkeep_arch="armeabi-v7a"; fi
+
+	local clean_v
+	clean_v=$(sed -E 's/-(all|arm64-v8a|armeabi-v7a|arm-v7a|x86_64|x86)$//I' <<<"$version")
+
+	local ver_candidates=()
+	local v_try
+	for v_try in "$version" "$clean_v" "$raw_version"; do
+		[[ -z "$v_try" ]] && continue
+		if ! isoneof "$v_try" "${ver_candidates[@]}"; then
+			ver_candidates+=("$v_try")
+		fi
+		if [[ "$v_try" == *-* && "$v_try" != *" - "* ]]; then
+			local spaced="${v_try/-/ - }"
+			if ! isoneof "$spaced" "${ver_candidates[@]}"; then
+				ver_candidates+=("$spaced")
+			fi
+		fi
+	done
+
+	local opt_candidates=()
+	if [[ -n "$apkeep_arch" && "$apkeep_arch" != "all" && "$apkeep_arch" != "both" && "$apkeep_arch" != "universal" ]]; then
+		opt_candidates+=("acknowledge_dangers=true,arch=${apkeep_arch}")
+	fi
+	opt_candidates+=("acknowledge_dangers=true")
+
+	local apkeep_dir
+	apkeep_dir=$(mktemp -d -p "$TEMP_DIR" apkeep_tmp.XXXXXX)
+	local dl_file=""
+
+	for v_try in "${ver_candidates[@]}"; do
+		for opt in "${opt_candidates[@]}"; do
+			rm -f "${apkeep_dir}"/* 2>/dev/null || :
+			pr "[apkeep] Trying APKPure: ${pkg_name}@${v_try} (${opt})"
+			if "$apkeep_bin" -a "${pkg_name}@${v_try}" -d apk-pure -o "$opt" "$apkeep_dir" 2>&1; then
+				dl_file=$(find "$apkeep_dir" -maxdepth 1 -type f \( -name "*.apk" -o -name "*.xapk" -o -name "*.apkm" \) -size +0c | head -1)
+				if [[ -n "$dl_file" && -f "$dl_file" ]]; then
+					break 2
+				fi
+			fi
+		done
+	done
+
+	if [[ -z "$dl_file" || ! -f "$dl_file" ]]; then
+		rm -rf "$apkeep_dir"
+		return 1
+	fi
+
+	local is_bundle="false"
+	is_bundle=$(python3 - "$dl_file" << 'PYEOF'
+import sys, zipfile
+p = sys.argv[1]
+try:
+    with open(p, "rb") as f:
+        if not f.read(2) == b"PK":
+            print("invalid")
+            sys.exit(0)
+    with zipfile.ZipFile(p) as z:
+        names = z.namelist()
+        if any(n.endswith(".apk") for n in names):
+            print("true")
+        else:
+            print("false")
+except Exception:
+    print("invalid")
+PYEOF
+)
+
+	if [[ "$is_bundle" == "invalid" ]]; then
+		epr "apkeep downloaded an invalid archive for ${pkg_name}"
+		rm -rf "$apkeep_dir"
+		return 1
+	elif [[ "$is_bundle" == "true" ]]; then
+		mv -f "$dl_file" "${output}.apkm"
+	else
+		mv -f "$dl_file" "${output}"
+	fi
+
+	rm -rf "$apkeep_dir"
+	[[ -f "$output" || -f "${output}.apkm" ]]
+}
 # --------------------------------------------------
 
 build_rv() {
@@ -1782,6 +1964,18 @@ build_rv() {
 			fi
 		done
 		if [[ -z "$stock_file" ]]; then
+			pr "Downloading '${table}' from 'apkpure' (apkeep fallback)"
+			if dl_apkeep "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version"; then
+				if [[ -f "${stock_apk}.apkm" ]]; then
+					stock_file="${stock_apk}.apkm"
+				elif [[ -f "${stock_apk}" ]]; then
+					stock_file="${stock_apk}"
+				fi
+			else
+				epr "ERROR: Could not download '${table}' from 'apkpure' (apkeep) with version '${version_f}', arch '${arch}'"
+			fi
+		fi
+		if [[ -z "$stock_file" ]]; then
 			epr "Stock apk not found ($stock_apk)"
 			return 0
 		fi
@@ -1818,7 +2012,7 @@ build_rv() {
 		if [[ "${stock_file##*.}" == "apkm" ]]; then
 			rm -rf "${stock_apk}-aapt" || :
 			mkdir -p "${stock_apk}-aapt"
-			unzip -o -q -j "${stock_file}" "base.apk" -d "${stock_apk}-aapt" >/dev/null 2>&1 || unzip -o -q -j "${stock_file}" "*.apk" -d "${stock_apk}-aapt" >/dev/null 2>&1
+			unzip -o -q -j "${stock_file}" "base.apk" -d "${stock_apk}-aapt" >/dev/null 2>&1 || unzip -o -q -j "${stock_file}" "${pkg_name}.apk" -d "${stock_apk}-aapt" >/dev/null 2>&1 || unzip -o -q -j "${stock_file}" "*.apk" -d "${stock_apk}-aapt" >/dev/null 2>&1
 			check_apk=$(find "${stock_apk}-aapt" -name "*.apk" | head -1)
 		fi
 		if [[ -n "$check_apk" && -f "$check_apk" ]]; then
