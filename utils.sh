@@ -50,7 +50,7 @@ wpr() {
 }
 
 _clean_tmp() {
-	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv ./${TEMP_DIR}/apkeep_tmp.*
+	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv ./${TEMP_DIR}/apkeep_tmp.* ./${TEMP_DIR}/dup_libs.*
 }
 
 abort() {
@@ -2166,9 +2166,13 @@ build_rv() {
 					else
 						unzip -j "${stock_file}" '*.apk' -x '*x86_64.apk' -x '*x86.apk' -d "${base_template}/stock/" >/dev/null 2>&1
 					fi
+					# Normalize APKPure XAPK base APK naming (<pkg_name>.apk -> base.apk) for module customize.sh
 					if [[ ! -f "${base_template}/stock/base.apk" && -f "${base_template}/stock/${pkg_name}.apk" ]]; then
 						mv -f "${base_template}/stock/${pkg_name}.apk" "${base_template}/stock/base.apk"
 					fi
+					# Strip native libs from mounted base.apk that are already provided by stock split APKs
+					# (prevents duplicate .so loading crashes such as React Native / TurboModuleRegistry SIGABRT)
+					strip_split_duplicate_libs "${base_template}/base.apk" "${base_template}/stock" "$arch" "$table"
 				else
 					cp -f "$stock_file" "${base_template}/stock/base.apk"
 				fi
@@ -2195,6 +2199,108 @@ build_rv() {
 
 list_args() { tr -d '\t\r' <<<"$1" | tr -s ' ' | sed 's/" "/"\n"/g' | sed 's/\([^"]\)"\([^"]\)/\1'\''\2/g' | grep -v '^$' || :; }
 join_args() { list_args "$1" | sed "s/^/${2} /" | paste -sd " " - || :; }
+
+strip_split_duplicate_libs() {
+	local base_apk=$1 stock_dir=$2 target_arch=$3 label=${4:-module}
+	[[ -f "$base_apk" && -d "$stock_dir" ]] || return 0
+
+	local dup_list
+	dup_list=$(mktemp -p "$TEMP_DIR" dup_libs.XXXXXX)
+	local removed_cnt=0
+
+	removed_cnt=$(python3 - "$base_apk" "$stock_dir" "$target_arch" "$dup_list" << 'PYEOF'
+import os, sys, zipfile
+
+base_apk, stock_dir, target_arch, dup_list = sys.argv[1:5]
+abi_map = {
+    "arm64-v8a": "arm64-v8a",
+    "arm-v7a": "armeabi-v7a",
+    "armeabi-v7a": "armeabi-v7a",
+    "x86": "x86",
+    "x86_64": "x86_64",
+}
+keep_abi = abi_map.get(target_arch.strip().lower(), "")
+
+split_libs = set()
+for fname in os.listdir(stock_dir):
+    if not fname.endswith(".apk") or fname == "base.apk":
+        continue
+    fpath = os.path.join(stock_dir, fname)
+    try:
+        with zipfile.ZipFile(fpath, "r") as z:
+            for name in z.namelist():
+                if name.startswith("lib/") and not name.endswith("/"):
+                    split_libs.add(name)
+    except Exception:
+        pass
+
+if not split_libs:
+    print("0")
+    sys.exit(0)
+
+to_remove = []
+try:
+    with zipfile.ZipFile(base_apk, "r") as z:
+        for name in z.namelist():
+            if not name.startswith("lib/") or name.endswith("/"):
+                continue
+            parts = name.split("/")
+            abi = parts[1] if len(parts) >= 3 else ""
+            if name in split_libs or (keep_abi and abi and abi != keep_abi):
+                to_remove.append(name)
+except Exception:
+    print("0")
+    sys.exit(0)
+
+if to_remove:
+    with open(dup_list, "w", encoding="utf-8") as out:
+        for item in to_remove:
+            out.write(item + "\n")
+
+print(str(len(to_remove)))
+PYEOF
+)
+
+	if [[ "$removed_cnt" =~ ^[0-9]+$ ]] && (( removed_cnt > 0 )) && [[ -s "$dup_list" ]]; then
+		local -a rm_entries=()
+		mapfile -t rm_entries < "$dup_list"
+		if zip -qd "$base_apk" "${rm_entries[@]}"; then
+			# Re-align APK (16 KiB page alignment on Build-Tools 35+, falling back to 4 KiB)
+			local zipalign_bin=""
+			if command -v zipalign >/dev/null 2>&1; then
+				zipalign_bin=$(command -v zipalign)
+			elif [[ -n "${ANDROID_HOME:-}" ]]; then
+				zipalign_bin=$(find "$ANDROID_HOME/build-tools" -name "zipalign" -type f 2>/dev/null | sort -V | tail -1)
+			elif [[ -d "/usr/local/lib/android/sdk/build-tools" ]]; then
+				zipalign_bin=$(find "/usr/local/lib/android/sdk/build-tools" -name "zipalign" -type f 2>/dev/null | sort -V | tail -1)
+			fi
+
+			if [[ -n "$zipalign_bin" && -x "$zipalign_bin" ]]; then
+				local aligned_apk="${base_apk}.aligned"
+				if "$zipalign_bin" -P 16 -f 4 "$base_apk" "$aligned_apk" >/dev/null 2>&1 || "$zipalign_bin" -p -f 4 "$base_apk" "$aligned_apk" >/dev/null 2>&1; then
+					mv -f "$aligned_apk" "$base_apk"
+				else
+					rm -f "$aligned_apk"
+					wpr "zipalign failed for ${label} module base.apk; keeping unaligned stripped APK"
+				fi
+			fi
+
+			# Re-sign after zip modification & alignment so v1/v2/v3 signatures stay valid
+			if [[ -f "${APKSIGNER:-}" && -f "${CWD}/ks.keystore" ]]; then
+				if ! java -jar "$APKSIGNER" sign 					--ks "${CWD}/ks.keystore" 					--ks-key-alias jhc 					--ks-pass pass:123456789 					--key-pass pass:123456789 					--v4-signing-enabled false 					"$base_apk" >/dev/null 2>&1; then
+					wpr "apksigner re-sign skipped/failed for ${label} module base.apk"
+				fi
+				rm -f "${base_apk}.idsig"
+			fi
+
+			pr "Stripped ${removed_cnt} duplicate split native lib(s) from ${label} module base.apk"
+		else
+			wpr "Failed to strip duplicate native libs from ${label} module base.apk"
+		fi
+	fi
+
+	rm -f "$dup_list"
+}
 
 module_config() {
 	local ma=""
