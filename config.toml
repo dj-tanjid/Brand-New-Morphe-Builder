@@ -634,6 +634,9 @@ version = "latest" # 'auto', 'experimental', 'latest' or a version number
 # version-code = "699"
 build-mode = "apk"
 patches-version = "dev" # Options 'latest', 'dev', or A specific version tag
+excluded-patches = """\
+    'Multi-line file names' \
+    """
 apkmirror-dlurl = "https://www.apkmirror.com/apk/flextech-inc/terabox-cloud-storage-cloud-backup-data-backup"
 uptodown-dlurl = "https://terabox.en.uptodown.com/android"
 
@@ -832,7 +835,6 @@ excluded-patches = """\
     'Change app name' \
     'Change package name' \
     'Bypass Play Services checks' \
-    'Add microG-RE support' \
     'Add original microG support' \
     """
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/maps/"
