@@ -2033,6 +2033,7 @@ build_rv() {
 	microg_patch=${microg_patch#*: }
 	if [[ -n "$microg_patch" && "${p_patcher_args[*]}" =~ "$microg_patch" ]]; then
 		wpr "You cant include/exclude microg patch as that's done by rvmm builder automatically."
+		p_patcher_args=("${p_patcher_args[@]//-[ed] \"${microg_patch}\"/}")
 		p_patcher_args=("${p_patcher_args[@]//-[ei] ${microg_patch}/}")
 	fi
 
@@ -2172,7 +2173,7 @@ build_rv() {
 					fi
 					# Strip native libs from mounted base.apk that are already provided by stock split APKs
 					# (prevents duplicate .so loading crashes such as React Native / TurboModuleRegistry SIGABRT)
-					strip_split_duplicate_libs "${base_template}/base.apk" "${base_template}/stock" "$arch" "$table"
+					strip_split_duplicate_libs "${base_template}/base.apk" "${base_template}/stock" "$arch" "$table" "${args[cli]:-}"
 				else
 					cp -f "$stock_file" "${base_template}/stock/base.apk"
 				fi
@@ -2201,7 +2202,7 @@ list_args() { tr -d '\t\r' <<<"$1" | tr -s ' ' | sed 's/" "/"\n"/g' | sed 's/\([
 join_args() { list_args "$1" | sed "s/^/${2} /" | paste -sd " " - || :; }
 
 strip_split_duplicate_libs() {
-	local base_apk=$1 stock_dir=$2 target_arch=$3 label=${4:-module}
+	local base_apk=$1 stock_dir=$2 target_arch=$3 label=${4:-module} cli_jar=${5:-}
 	[[ -f "$base_apk" && -d "$stock_dir" ]] || return 0
 
 	local dup_list
@@ -2285,12 +2286,89 @@ PYEOF
 				fi
 			fi
 
-			# Re-sign after zip modification & alignment so v1/v2/v3 signatures stay valid
-			if [[ -f "${APKSIGNER:-}" && -f "${CWD}/ks.keystore" ]]; then
-				if ! java -jar "$APKSIGNER" sign 					--ks "${CWD}/ks.keystore" 					--ks-key-alias jhc 					--ks-pass pass:123456789 					--key-pass pass:123456789 					--v4-signing-enabled false 					"$base_apk" >/dev/null 2>&1; then
-					wpr "apksigner re-sign skipped/failed for ${label} module base.apk"
+			# Re-sign mounted base.apk (never touches stock/*.apk) so v1/v2/v3 signatures stay valid
+			local apksigner_jar=""
+			if [[ -n "${ANDROID_HOME:-}" ]]; then
+				apksigner_jar=$(find "$ANDROID_HOME/build-tools" -name "apksigner.jar" -type f 2>/dev/null | sort -V | tail -1)
+			elif [[ -d "/usr/local/lib/android/sdk/build-tools" ]]; then
+				apksigner_jar=$(find "/usr/local/lib/android/sdk/build-tools" -name "apksigner.jar" -type f 2>/dev/null | sort -V | tail -1)
+			fi
+			if [[ -z "$apksigner_jar" || ! -f "$apksigner_jar" ]]; then
+				apksigner_jar="${APKSIGNER:-}"
+			fi
+			[[ -n "$apksigner_jar" && "$apksigner_jar" != /* ]] && apksigner_jar="${CWD}/${apksigner_jar}"
+			[[ -n "$cli_jar" && "$cli_jar" != /* ]] && cli_jar="${CWD}/${cli_jar}"
+
+			if [[ -n "$apksigner_jar" && -f "$apksigner_jar" ]]; then
+				local signed=false sign_err=""
+				# 1. Try ks.keystore as BKS using BouncyCastle bundled in Morphe CLI
+				if [[ -f "${CWD}/ks.keystore" && -n "$cli_jar" && -f "$cli_jar" ]]; then
+					if sign_err=$(java -cp "${apksigner_jar}:${cli_jar}" com.android.apksigner.ApkSignerTool sign \
+						--ks "${CWD}/ks.keystore" \
+						--ks-type BKS \
+						--provider-class org.bouncycastle.jce.provider.BouncyCastleProvider \
+						--ks-key-alias jhc \
+						--ks-pass pass:123456789 \
+						--key-pass pass:123456789 \
+						"$base_apk" 2>&1); then
+						signed=true
+					fi
 				fi
+
+				# 2. Try ks.keystore as standard JKS/PKCS12
+				if [[ "$signed" != true && -f "${CWD}/ks.keystore" ]]; then
+					if sign_err=$(java -jar "$apksigner_jar" sign \
+						--ks "${CWD}/ks.keystore" \
+						--ks-key-alias jhc \
+						--ks-pass pass:123456789 \
+						--key-pass pass:123456789 \
+						"$base_apk" 2>&1); then
+						signed=true
+					fi
+				fi
+
+				# 3. Fallback: auto-generate a cached PKCS12 keystore (safe for bind-mounted module base.apk)
+				if [[ "$signed" != true ]]; then
+					local fallback_ks="${CWD}/${TEMP_DIR}/module-resign.p12"
+					if [[ ! -f "$fallback_ks" ]]; then
+						local keytool_bin=""
+						if [[ -n "${JAVA_HOME_21_X64:-}" && -x "${JAVA_HOME_21_X64}/bin/keytool" ]]; then
+							keytool_bin="${JAVA_HOME_21_X64}/bin/keytool"
+						elif [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/keytool" ]]; then
+							keytool_bin="${JAVA_HOME}/bin/keytool"
+						elif command -v keytool >/dev/null 2>&1; then
+							keytool_bin=$(command -v keytool)
+						fi
+						if [[ -n "$keytool_bin" ]]; then
+							"$keytool_bin" -genkeypair -noprompt \
+								-keystore "$fallback_ks" \
+								-storetype PKCS12 \
+								-alias jhc \
+								-keyalg RSA \
+								-keysize 2048 \
+								-validity 10000 \
+								-storepass 123456789 \
+								-keypass 123456789 \
+								-dname "CN=jhc" >/dev/null 2>&1 || rm -f "$fallback_ks"
+						fi
+					fi
+					if [[ -f "$fallback_ks" ]]; then
+						if sign_err=$(java -jar "$apksigner_jar" sign \
+							--ks "$fallback_ks" \
+							--ks-type PKCS12 \
+							--ks-key-alias jhc \
+							--ks-pass pass:123456789 \
+							--key-pass pass:123456789 \
+							"$base_apk" 2>&1); then
+							signed=true
+						fi
+					fi
+				fi
+
 				rm -f "${base_apk}.idsig"
+				if [[ "$signed" != true ]]; then
+					wpr "apksigner re-sign skipped/failed for ${label} module base.apk: ${sign_err}"
+				fi
 			fi
 
 			pr "Stripped ${removed_cnt} duplicate split native lib(s) from ${label} module base.apk"
