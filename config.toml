@@ -262,7 +262,7 @@ included-patches = """\
     'Material You theme' \
     """
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.facebook.katana"
-apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-technologies-llc/facebook"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/facebook"
 uptodown-dlurl = "https://facebook.en.uptodown.com/android"
 
 [Facebook-SysAdminDoc-Root]
@@ -299,7 +299,7 @@ excluded-patches = """\
     'Install beside Meta's apps' \
     """
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.facebook.katana"
-apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-technologies-llc/facebook"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/facebook"
 uptodown-dlurl = "https://facebook.en.uptodown.com/android"
 
 [Facebook-Messenger-De-Vanced]
@@ -352,7 +352,7 @@ included-patches = """\
     'Material You theme' \
     """
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.facebook.orca"
-apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-technologies-llc/messenger"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/messenger"
 uptodown-dlurl = "https://facebook-messenger.en.uptodown.com/android"
 
 [Threads-Chiggi]
