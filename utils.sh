@@ -722,12 +722,15 @@ PROXY_CFG = "/tmp/apkmirror_proxy.txt"
 ALIVE_PROXIES_CACHE = "/tmp/apkmirror_alive_proxies.json"
 FAILED_PROXIES_CACHE = "/tmp/apkmirror_failed_proxies.json"
 LAST_GOOD_PROXY_CFG = "/tmp/apkmirror_last_proxy.txt"
+DIRECT_BLOCKED_CACHE = "/tmp/apkmirror_direct_blocked.json"
 
 SOLVER_URL = os.getenv("CF_SOLVER_URL", "http://localhost:8191")
 LEGACY_SOLVER_URL = os.getenv("CF_LEGACY_SOLVER_URL", "http://localhost:8000")
 PROXY_FILE = os.getenv("PROXY_FILE", "proxies.txt")
 PROXY_TCP_TIMEOUT = float(os.getenv("PROXY_TCP_TIMEOUT", "5.0"))
-MAX_PROXY_ATTEMPTS = int(os.getenv("CF_MAX_PROXY_ATTEMPTS", "5"))
+PROXY_HTTPS_TIMEOUT = float(os.getenv("PROXY_HTTPS_TIMEOUT", "6.0"))
+PROXY_HTTPS_TEST_URL = os.getenv("PROXY_HTTPS_TEST_URL", "https://cp.cloudflare.com/generate_204")
+MAX_PROXY_ATTEMPTS = int(os.getenv("CF_MAX_PROXY_ATTEMPTS", "3"))
 
 def mask_proxy(proxy_url):
     if not proxy_url:
@@ -754,6 +757,45 @@ def parse_byparr_proxy_headers(proxy_url):
     if parts.password:
         hdrs["X-Proxy-Password"] = unquote(parts.password)
     return hdrs
+
+def _extract_host(url):
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except Exception:
+        return ""
+
+def _is_direct_blocked(url):
+    host = _extract_host(url)
+    if not host:
+        return False
+    try:
+        if os.path.exists(DIRECT_BLOCKED_CACHE):
+            with open(DIRECT_BLOCKED_CACHE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            ts = float(data.get(host, 0))
+            if ts and (time.time() - ts) < 900:
+                return True
+    except Exception:
+        pass
+    return False
+
+def _mark_direct_blocked(url):
+    host = _extract_host(url)
+    if not host:
+        return
+    data = {}
+    try:
+        if os.path.exists(DIRECT_BLOCKED_CACHE):
+            with open(DIRECT_BLOCKED_CACHE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+    except Exception:
+        data = {}
+    data[host] = time.time()
+    try:
+        with open(DIRECT_BLOCKED_CACHE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception:
+        pass
 
 def load_configured_proxies():
     raw_entries = []
@@ -847,6 +889,22 @@ def _measure_proxy_tcp(proxy_url, timeout=PROXY_TCP_TIMEOUT):
     except Exception:
         return proxy_url, None
 
+def _measure_proxy_https(proxy_url, timeout=PROXY_HTTPS_TIMEOUT):
+    """Verifies the proxy actually supports HTTPS CONNECT/SOCKS tunneling to Cloudflare's edge."""
+    t0 = time.monotonic()
+    try:
+        r = cffi_requests.get(
+            PROXY_HTTPS_TEST_URL,
+            proxies={"http": proxy_url, "https": proxy_url},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if 200 <= r.status_code < 400:
+            return proxy_url, (time.monotonic() - t0) * 1000.0
+    except Exception:
+        pass
+    return proxy_url, None
+
 def get_reachable_proxies():
     configured = load_configured_proxies()
     if not configured:
@@ -855,7 +913,7 @@ def get_reachable_proxies():
     failed = _load_failed_proxies()
     last_good = _get_last_good_proxy()
 
-    # Reuse cached TCP probe result within the same CI run (15 min TTL)
+    # Reuse cached HTTPS-verified probe result within the same CI run (15 min TTL)
     alive = None
     try:
         if os.path.exists(ALIVE_PROXIES_CACHE):
@@ -864,6 +922,7 @@ def get_reachable_proxies():
             if (
                 time.time() - cached.get("ts", 0) < 900
                 and cached.get("count") == len(configured)
+                and cached.get("https_verified") is True
             ):
                 alive = [p for p in cached.get("alive", []) if p in configured]
     except Exception:
@@ -871,23 +930,41 @@ def get_reachable_proxies():
 
     if alive is None:
         t0 = time.monotonic()
-        results = []
+        tcp_alive = []
         workers = min(32, max(1, len(configured)))
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(_measure_proxy_tcp, p, PROXY_TCP_TIMEOUT) for p in configured]
             for fut in as_completed(futs):
                 p, ms = fut.result()
                 if ms is not None:
-                    results.append((p, ms))
-        results.sort(key=lambda x: x[1])
-        alive = [p for p, _ in results]
+                    tcp_alive.append(p)
+
+        https_results = []
+        if tcp_alive:
+            h_workers = min(24, len(tcp_alive))
+            with ThreadPoolExecutor(max_workers=h_workers) as ex:
+                futs = [ex.submit(_measure_proxy_https, p, PROXY_HTTPS_TIMEOUT) for p in tcp_alive]
+                for fut in as_completed(futs):
+                    p, ms = fut.result()
+                    if ms is not None:
+                        https_results.append((p, ms))
+            https_results.sort(key=lambda x: x[1])
+
+        alive = [p for p, _ in https_results]
         elapsed = time.monotonic() - t0
-        sample = ", ".join(f"{mask_proxy(p)} ({int(ms)}ms)" for p, ms in results[:5])
-        extra = f" (+{len(results)-5} more)" if len(results) > 5 else ""
-        log(f"Parallel TCP proxy probe: {len(alive)}/{len(configured)} reachable in {elapsed:.1f}s" + (f" -> {sample}{extra}" if sample else ""))
+        sample = ", ".join(f"{mask_proxy(p)} ({int(ms)}ms)" for p, ms in https_results[:5])
+        extra = f" (+{len(https_results)-5} more)" if len(https_results) > 5 else ""
+        log(
+            f"Proxy probe: {len(alive)}/{len(configured)} passed HTTPS tunnel check "
+            f"({len(tcp_alive)} TCP-alive) in {elapsed:.1f}s"
+            + (f" -> {sample}{extra}" if sample else "")
+        )
         try:
             with open(ALIVE_PROXIES_CACHE, "w", encoding="utf-8") as f:
-                json.dump({"ts": time.time(), "count": len(configured), "alive": alive}, f)
+                json.dump(
+                    {"ts": time.time(), "count": len(configured), "https_verified": True, "alive": alive},
+                    f,
+                )
         except Exception:
             pass
 
@@ -1000,7 +1077,7 @@ class Scraper:
             _save_last_good_proxy(proxy)
         return True
 
-    def _solve_via_byparr(self, url, proxy=None, max_timeout_ms=40000):
+    def _solve_via_byparr(self, url, proxy=None, max_timeout_ms=35000):
         solver_base = SOLVER_URL.rstrip("/")
         if not solver_base:
             return False, None
@@ -1014,7 +1091,7 @@ class Scraper:
                 f"{solver_base}/v1",
                 headers=req_headers,
                 json={"cmd": "request.get", "url": url, "maxTimeout": max_timeout_ms},
-                timeout=(max_timeout_ms / 1000.0) + 15,
+                timeout=(max_timeout_ms / 1000.0) + 12,
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -1036,49 +1113,54 @@ class Scraper:
             log(f"Byparr ({route_lbl}) error: {e}")
         return False, None
 
-    def _solve_via_legacy_cfbypass(self, url, proxy=None, req_timeout=45):
-        bases = []
-        if LEGACY_SOLVER_URL:
-            bases.append(LEGACY_SOLVER_URL.rstrip("/"))
-        if SOLVER_URL and SOLVER_URL.rstrip("/") not in bases:
-            bases.append(SOLVER_URL.rstrip("/"))
+    def _solve_via_legacy_cfbypass(self, url, proxy=None, req_timeout=40):
+        base = (LEGACY_SOLVER_URL or "").rstrip("/")
+        if not base:
+            return False, None
 
         route_lbl = mask_proxy(proxy)
-        for base in bases:
-            params = {"url": url}
-            if proxy:
-                params["proxy"] = proxy
-            try:
-                log(f"Attempting Cloudflare solve via Brave/DrissionPage (/cookies, {route_lbl}) for {url}...")
-                resp = requests.get(f"{base}/cookies", params=params, timeout=req_timeout)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    cookies = data.get("cookies", {})
-                    user_agent = data.get("user_agent")
-                    if cookies and user_agent:
-                        self._apply_solver_cookies(cookies, user_agent, proxy=proxy)
-                        log(f"Brave/DrissionPage cookies synchronized ({route_lbl}).")
-                        return True, None
-                elif resp.status_code not in (404, 405):
-                    log(f"Brave/DrissionPage ({route_lbl}) /cookies returned HTTP {resp.status_code}")
-            except requests.exceptions.ConnectionError:
-                continue
-            except Exception as e:
-                log(f"Brave/DrissionPage ({route_lbl}) error: {e}")
+        params = {"url": url}
+        if proxy:
+            params["proxy"] = proxy
 
-            # Try /html endpoint on the same Brave/DrissionPage service if /cookies did not succeed
-            try:
-                resp_h = requests.get(f"{base}/html", params=params, timeout=req_timeout)
-                if resp_h.status_code == 200 and resp_h.text:
-                    sr = self._SolverResponse(resp_h.text, status_code=200, url=url)
-                    if not self.is_challenge(sr):
+        # Call /html first: returns solved HTML directly in a single pass AND populates CF_CACHE_ENABLED cookie cache
+        try:
+            log(f"Attempting Cloudflare solve via Brave/DrissionPage (/html, {route_lbl}) for {url}...")
+            resp_h = requests.get(f"{base}/html", params=params, timeout=req_timeout)
+            if resp_h.status_code == 200 and resp_h.text:
+                final_url = resp_h.headers.get("x-cf-bypasser-final-url") or url
+                sr = self._SolverResponse(resp_h.text, status_code=200, url=final_url)
+                if not self.is_challenge(sr):
+                    # Sync cached cookies quickly (<5s) so subsequent curl_cffi / download calls inherit clearance
+                    synced = False
+                    try:
+                        rc = requests.get(f"{base}/cookies", params=params, timeout=6)
+                        if rc.status_code == 200:
+                            cdata = rc.json()
+                            if cdata.get("cookies") and cdata.get("user_agent"):
+                                synced = self._apply_solver_cookies(cdata["cookies"], cdata["user_agent"], proxy=proxy)
+                    except Exception:
+                        pass
+                    if not synced:
+                        ua_hdr = resp_h.headers.get("x-cf-bypasser-user-agent") or ""
+                        self.current_proxy = proxy
                         if proxy:
                             _save_last_good_proxy(proxy)
-                            self.current_proxy = proxy
-                        log(f"Brave/DrissionPage /html returned solved page ({route_lbl}).")
-                        return True, sr
-            except Exception:
-                pass
+                        if not self.session:
+                            self.current_browser = "chrome"
+                            self.session = self._create_session("chrome", proxy=proxy)
+                        if ua_hdr:
+                            self.session.headers["User-Agent"] = ua_hdr
+                        self.save_state()
+                    log(f"Brave/DrissionPage /html returned solved page ({route_lbl}).")
+                    return True, sr
+                log(f"Brave/DrissionPage ({route_lbl}) /html still returned challenge page.")
+            elif resp_h.status_code not in (404, 405):
+                log(f"Brave/DrissionPage ({route_lbl}) /html returned HTTP {resp_h.status_code}")
+        except requests.exceptions.ConnectionError:
+            pass
+        except Exception as e:
+            log(f"Brave/DrissionPage ({route_lbl}) error: {e}")
 
         return False, None
 
@@ -1116,110 +1198,165 @@ class Scraper:
                         pass
         return r
 
-    def _try_via_proxies(self, url, headers):
-        proxies = get_reachable_proxies()
-        if not proxies:
-            return None, None
-
-        candidates = proxies[:MAX_PROXY_ATTEMPTS]
-        log(f"Direct checks blocked; trying up to {len(candidates)} reachable proxy(ies)...")
-
-        for proxy in candidates:
-            route_lbl = mask_proxy(proxy)
-            # 1. Fast direct curl_cffi attempt through proxy (often bypasses CF in ~2s with clean IP)
-            for browser in ("chrome", "firefox"):
-                try:
-                    sess = self._create_session(browser, proxy=proxy)
-                    r = sess.get(url, headers=headers, timeout=15, allow_redirects=True)
-                    if not self.is_challenge(r):
-                        self.session = sess
-                        self.current_browser = browser
-                        self.current_proxy = proxy
-                        self.save_state()
-                        _save_last_good_proxy(proxy)
-                        log(f"Proxy {route_lbl} cleared page directly via curl_cffi ({browser}).")
-                        return BeautifulSoup(r.text, 'html.parser'), r
-                except Exception:
-                    break
-
-            # 2. Try Byparr + Brave/DrissionPage through this proxy
-            solved, solver_resp = self._solve_via_docker_service(url, proxy=proxy)
-            if solved:
-                if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
-                    norm_resp = self._normalize_solver_response(solver_resp)
-                    return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
-                if self.session:
-                    try:
-                        r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
-                        if not self.is_challenge(r):
-                            self.save_state()
-                            _save_last_good_proxy(proxy)
-                            return BeautifulSoup(r.text, 'html.parser'), r
-                    except Exception:
-                        pass
-
-            log(f"Evicting proxy {route_lbl} for remainder of run.")
-            _mark_proxy_failed(proxy)
-
-        return None, None
-
-    def get_soup(self, url, referer=None, force_solve=False):
-        headers = {"Referer": referer} if referer else {}
-        time.sleep(random.uniform(1.0, 2.2))
-
-        if not force_solve:
-            if not (self.load_state() or self.session):
+    def _try_single_proxy(self, proxy, url, headers):
+        route_lbl = mask_proxy(proxy)
+        # 1. Fast direct curl_cffi attempt through proxy (~2-5s when proxy IP is clean)
+        try:
+            sess = self._create_session("chrome", proxy=proxy)
+            r = sess.get(url, headers=headers, timeout=12, allow_redirects=True)
+            if not self.is_challenge(r):
+                self.session = sess
                 self.current_browser = "chrome"
-                self.current_proxy = None
-                self.session = self._create_session("chrome")
-            try:
-                r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
-                if not self.is_challenge(r):
-                    self.save_state()
-                    return BeautifulSoup(r.text, 'html.parser'), r
-            except Exception:
-                if self.current_proxy:
-                    log(f"Cached proxy {mask_proxy(self.current_proxy)} errored; evicting.")
-                    _mark_proxy_failed(self.current_proxy)
-                    self.clear_state()
+                self.current_proxy = proxy
+                self.save_state()
+                _save_last_good_proxy(proxy)
+                log(f"Proxy {route_lbl} cleared page directly via curl_cffi.")
+                return BeautifulSoup(r.text, 'html.parser'), r
+        except Exception:
+            pass
 
-        # 1. Try local dual solvers (Byparr + Brave/DrissionPage) on direct connection
-        solved, solver_resp = self._solve_via_docker_service(url, proxy=None)
+        # 2. Try Byparr + Brave/DrissionPage (/html) through this proxy
+        solved, solver_resp = self._solve_via_docker_service(url, proxy=proxy)
         if solved:
             if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
                 norm_resp = self._normalize_solver_response(solver_resp)
                 return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
             if self.session:
                 try:
-                    r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
+                    r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
+                    if not self.is_challenge(r):
+                        self.save_state()
+                        _save_last_good_proxy(proxy)
+                        return BeautifulSoup(r.text, 'html.parser'), r
+                except Exception:
+                    pass
+        return None, None
+
+    def _try_via_proxies(self, url, headers, skip_proxy=None):
+        proxies = get_reachable_proxies()
+        if skip_proxy:
+            proxies = [p for p in proxies if p != skip_proxy]
+        if not proxies:
+            return None, None
+
+        candidates = proxies[:MAX_PROXY_ATTEMPTS]
+        log(f"Routing via proxy pool: trying up to {len(candidates)} HTTPS-verified proxy(ies)...")
+
+        for proxy in candidates:
+            soup_p, r_p = self._try_single_proxy(proxy, url, headers)
+            if soup_p is not None:
+                return soup_p, r_p
+            log(f"Evicting proxy {mask_proxy(proxy)} for remainder of run.")
+            _mark_proxy_failed(proxy)
+
+        return None, None
+
+    def get_soup(self, url, referer=None, force_solve=False):
+        headers = {"Referer": referer} if referer else {}
+        time.sleep(random.uniform(0.8, 1.8))
+
+        direct_blocked = _is_direct_blocked(url)
+        sticky_proxy = None
+
+        # 0. Reuse active/cached session (including sticky proxy across hops)
+        if not force_solve:
+            has_state = self.load_state() or (self.session is not None)
+            if has_state and self.session:
+                if self.current_proxy:
+                    sticky_proxy = self.current_proxy
+                    try:
+                        r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
+                        if not self.is_challenge(r):
+                            self.save_state()
+                            return BeautifulSoup(r.text, 'html.parser'), r
+                    except Exception:
+                        pass
+                elif not direct_blocked:
+                    try:
+                        r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
+                        if not self.is_challenge(r):
+                            self.save_state()
+                            return BeautifulSoup(r.text, 'html.parser'), r
+                    except Exception:
+                        pass
+            elif not direct_blocked:
+                self.current_browser = "chrome"
+                self.current_proxy = None
+                self.session = self._create_session("chrome")
+                try:
+                    r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
                     if not self.is_challenge(r):
                         self.save_state()
                         return BeautifulSoup(r.text, 'html.parser'), r
                 except Exception:
                     pass
 
-        # 2. Direct curl_cffi browser fingerprint rotation
-        self.clear_state()
-        browsers = ["chrome", "chrome152", "chrome150", "chrome146", "safari", "firefox"]
-        random.shuffle(browsers)
+        # If we have a sticky working proxy (or saved last-good proxy when direct is known blocked),
+        # try solving directly through that proxy BEFORE failing over or retrying direct!
+        if not sticky_proxy and direct_blocked:
+            lg = _get_last_good_proxy()
+            if lg and lg not in _load_failed_proxies():
+                sticky_proxy = lg
 
-        for browser in browsers:
-            try:
-                time.sleep(random.uniform(1.5, 2.5))
-                new_session = self._create_session(browser)
-                r = new_session.get(url, headers=headers, timeout=18, allow_redirects=True)
-                if self.is_challenge(r):
-                    continue
-                self.session = new_session
-                self.current_browser = browser
-                self.current_proxy = None
-                self.save_state()
-                return BeautifulSoup(r.text, 'html.parser'), r
-            except Exception:
-                time.sleep(0.5)
+        if sticky_proxy:
+            log(f"Reusing sticky proxy {mask_proxy(sticky_proxy)} for {url}...")
+            solved_s, solver_resp_s = self._solve_via_docker_service(url, proxy=sticky_proxy)
+            if solved_s and solver_resp_s and solver_resp_s.text and not self.is_challenge(solver_resp_s):
+                norm_resp = self._normalize_solver_response(solver_resp_s)
+                return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
+            if solved_s and self.session:
+                try:
+                    r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
+                    if not self.is_challenge(r):
+                        self.save_state()
+                        return BeautifulSoup(r.text, 'html.parser'), r
+                except Exception:
+                    pass
+            log(f"Sticky proxy {mask_proxy(sticky_proxy)} failed on next hop; evicting.")
+            _mark_proxy_failed(sticky_proxy)
+            self.clear_state()
 
-        # 3. Proxy pool fallback (proxies.txt / PROXY_URLS)
-        soup_p, r_p = self._try_via_proxies(url, headers)
+        # 1. Try direct dual solvers + curl_cffi rotation ONLY if this host isn't already known direct-blocked
+        if not direct_blocked:
+            solved, solver_resp = self._solve_via_docker_service(url, proxy=None)
+            if solved:
+                if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
+                    norm_resp = self._normalize_solver_response(solver_resp)
+                    return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
+                if self.session:
+                    try:
+                        r = self.session.get(url, headers=headers, timeout=18, allow_redirects=True)
+                        if not self.is_challenge(r):
+                            self.save_state()
+                            return BeautifulSoup(r.text, 'html.parser'), r
+                    except Exception:
+                        pass
+
+            self.clear_state()
+            browsers = ["chrome", "chrome152", "chrome150", "chrome146", "safari", "firefox"]
+            random.shuffle(browsers)
+
+            for browser in browsers:
+                try:
+                    time.sleep(random.uniform(1.2, 2.0))
+                    new_session = self._create_session(browser)
+                    r = new_session.get(url, headers=headers, timeout=16, allow_redirects=True)
+                    if self.is_challenge(r):
+                        continue
+                    self.session = new_session
+                    self.current_browser = browser
+                    self.current_proxy = None
+                    self.save_state()
+                    return BeautifulSoup(r.text, 'html.parser'), r
+                except Exception:
+                    time.sleep(0.5)
+
+            _mark_direct_blocked(url)
+        else:
+            log(f"Skipping direct retries for {_extract_host(url)} (cached direct CF block).")
+
+        # 2. Proxy pool fallback (proxies.txt / PROXY_URLS)
+        soup_p, r_p = self._try_via_proxies(url, headers, skip_proxy=sticky_proxy)
         if soup_p is not None:
             return soup_p, r_p
 
@@ -2355,11 +2492,11 @@ dl_apkeep() {
 	[[ -f "$output" || -f "${output}.apkm" ]]
 }
 
-dl_apkpure() {
-	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-} vcode=${6:-} include_stock=${7:-}
+dl_apkpure_direct() {
+	local pkg_name=$1 version=$2 output=$3 arch=$4 vcode=${5:-} include_stock=${6:-}
 	rm -f "${output}" "${output}.apkm" "${output}.is_bundle" "${output}.apkm.is_bundle"
 
-	# 1. Try direct d.apkpure.com (by exact versionCode) + APKPure Android 14 mobile JSON API
+	# Direct d.apkpure.com (by exact versionCode) + APKPure Android 14 mobile JSON API
 	if run_python_backend "apkpure_dl" "$pkg_name" "$version" "$output" "$arch" "$vcode" "$include_stock" >/dev/null; then
 		local cand=""
 		if [[ -f "${output}.apkm" ]]; then cand="${output}.apkm"
@@ -2368,6 +2505,16 @@ dl_apkpure() {
 			return 0
 		fi
 		rm -f "${output}" "${output}.apkm" "${output}.is_bundle"
+	fi
+	return 1
+}
+
+dl_apkpure() {
+	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-} vcode=${6:-} include_stock=${7:-}
+
+	# 1. Try direct d.apkpure.com (by exact versionCode) + APKPure Android 14 mobile JSON API
+	if dl_apkpure_direct "$pkg_name" "$version" "$output" "$arch" "$vcode" "$include_stock"; then
+		return 0
 	fi
 
 	# 2. Fallback to EFForg/apkeep binary (with versionCode & .dex.spo validation)
@@ -2510,6 +2657,7 @@ build_rv() {
 	fi
 
 	if [[ -z "$stock_file" ]]; then
+		local apkpure_fast_tried=false
 		for dl_p in "${DL_SRCS[@]}"; do
 			if [[ -z "${args[${dl_p}_dlurl]:-}" ]]; then continue; fi
 			pr "Downloading '${table}' from '${dl_p}'"
@@ -2521,6 +2669,20 @@ build_rv() {
 			fi
 			if ! dl_${dl_p} "${args[${dl_p}_dlurl]}" "$version_f" "$stock_apk" "$arch" "${args[dpi]:-}" "${__TARGET_VERSION_CODE__:-}"; then
 				epr "ERROR: Could not download '${table}' from '${dl_p}' with version '${version_f}', arch '${arch}', dpi '${args[dpi]:-}'"
+				# Fast-path: when exact versionCode is known and APKMirror fails, try d.apkpure.com (~1.5s) before paginating Uptodown
+				if [[ "$dl_p" == "apkmirror" && -n "${__TARGET_VERSION_CODE__:-}" && "$apkpure_fast_tried" != true ]]; then
+					apkpure_fast_tried=true
+					pr "Fast-path: trying 'apkpure' by exact versionCode '${__TARGET_VERSION_CODE__}' before Uptodown"
+					if dl_apkpure_direct "$pkg_name" "$version_f" "$stock_apk" "$arch" "${__TARGET_VERSION_CODE__:-}" "${args[include_stock]:-}"; then
+						if [[ -f "${stock_apk}.apkm" ]]; then
+							stock_file="${stock_apk}.apkm"
+							break
+						elif [[ -f "${stock_apk}" ]]; then
+							stock_file="${stock_apk}"
+							break
+						fi
+					fi
+				fi
 				continue
 			fi
 			if [[ -f "${stock_apk}.apkm" ]]; then
@@ -2532,15 +2694,28 @@ build_rv() {
 			fi
 		done
 		if [[ -z "$stock_file" ]]; then
-			pr "Downloading '${table}' from 'apkpure' (versionCode + apkeep fallback)"
-			if dl_apkpure "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version" "${__TARGET_VERSION_CODE__:-}" "${args[include_stock]:-}"; then
-				if [[ -f "${stock_apk}.apkm" ]]; then
-					stock_file="${stock_apk}.apkm"
-				elif [[ -f "${stock_apk}" ]]; then
-					stock_file="${stock_apk}"
+			if [[ "$apkpure_fast_tried" == true ]]; then
+				pr "Downloading '${table}' from 'apkpure' (apkeep fallback)"
+				if dl_apkeep "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version" "${__TARGET_VERSION_CODE__:-}"; then
+					if [[ -f "${stock_apk}.apkm" ]]; then
+						stock_file="${stock_apk}.apkm"
+					elif [[ -f "${stock_apk}" ]]; then
+						stock_file="${stock_apk}"
+					fi
+				else
+					epr "ERROR: Could not download '${table}' from 'apkpure' (apkeep) with version '${version_f}' (code '${__TARGET_VERSION_CODE__:-}'), arch '${arch}'"
 				fi
 			else
-				epr "ERROR: Could not download '${table}' from 'apkpure' with version '${version_f}' (code '${__TARGET_VERSION_CODE__:-}'), arch '${arch}'"
+				pr "Downloading '${table}' from 'apkpure' (versionCode + apkeep fallback)"
+				if dl_apkpure "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version" "${__TARGET_VERSION_CODE__:-}" "${args[include_stock]:-}"; then
+					if [[ -f "${stock_apk}.apkm" ]]; then
+						stock_file="${stock_apk}.apkm"
+					elif [[ -f "${stock_apk}" ]]; then
+						stock_file="${stock_apk}"
+					fi
+				else
+					epr "ERROR: Could not download '${table}' from 'apkpure' with version '${version_f}' (code '${__TARGET_VERSION_CODE__:-}'), arch '${arch}'"
+				fi
 			fi
 		fi
 		if [[ -z "$stock_file" ]]; then
