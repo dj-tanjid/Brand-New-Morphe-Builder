@@ -41,7 +41,7 @@ jobs:
 
       - name: Start Cloudflare Solvers (Byparr + Brave/DrissionPage) in background
         run: |
-          docker run -d --name byparr --shm-size=1g -p 8191:8191 ghcr.io/thephaseless/byparr:latest
+          docker run -d --name byparr --shm-size=1g -e BROWSER_TIMEZONE=UTC -e BROWSER_LOCALE=en-US -p 8191:8191 ghcr.io/thephaseless/byparr:latest
           docker run -d --name cf-bypass --shm-size=1g -e CF_CACHE_ENABLED=true -p 8000:8000 ghcr.io/sarperavci/cloudflarebypassforscraping:latest
           BYPARR_OK=0
           CFBYPASS_OK=0
@@ -50,7 +50,7 @@ jobs:
               echo "Byparr solver (:8191) is ready."
               BYPARR_OK=1
             fi
-            if [ "$CFBYPASS_OK" -eq 0 ] && curl -sf http://localhost:8000/ >/dev/null 2>&1; then
+            if [ "$CFBYPASS_OK" -eq 0 ] && (curl -sf http://localhost:8000/docs >/dev/null 2>&1 || curl -sf http://localhost:8000/cache/stats >/dev/null 2>&1); then
               echo "CloudflareBypassForScraping solver (:8000) is ready."
               CFBYPASS_OK=1
             fi
