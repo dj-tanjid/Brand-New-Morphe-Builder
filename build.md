@@ -1,10 +1,5 @@
-📱 » **Proton-VPN-HXReborn** (all): `5.22.3.0`    
-📱 » **Reddit-Morphe** (all): `2026.51.0`    
-📱 » **TeraBox-HXReborn** (arm64-v8a): `4.30.0`    
-📱 » **Twitter-Piko** (all): `12.53.0-prod.01`    
-📱 » **X-Piko** (all): `12.53.0-prod.01`    
-📱 » **YT-Music-Morphe** (arm64-v8a): `9.51.51`    
-📱 » **YouTube-Morphe** (arm64-v8a): `21.50.524-EXTENDED`    
+📱 » **Facebook-SysAdminDoc-APK** (arm64-v8a): `591.1.0.61.56`    
+📱 » **Facebook-SysAdminDoc-Root** (arm64-v8a): `591.1.0.61.56`    
 
 <br>
   
@@ -18,9 +13,7 @@
   
 Patches and CLI Sources :
   
-> ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.111.0-dev.1.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.111.0-dev.1))
- ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.8.0-dev.2.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.8.0-dev.2))
- ⚙️ » Patches: `crimera/piko/patches-3.13.0-dev.5.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.13.0-dev.5))
+> ⚙️ » Patches: `SysAdminDoc/HushFacebook/patches-0.29.0.mpp` ([Changelog](https://github.com/SysAdminDoc/HushFacebook/releases/tag/v0.29.0))
   
 > ⚙️ » CLI: `MorpheApp/morphe-desktop-2.8.0-all.jar`
   
@@ -33,4 +26,7 @@ Skipped:
  ⚙️ » Patches: `bearinmindcat/morphe-patches/patches-2.10.6.mpp` ([Changelog](https://github.com/bearinmindcat/morphe-patches/releases/tag/v2.10.6))
  ⚙️ » Patches: `Akash-Sriram/morphe-google-photos/patches-1.20.0.mpp` ([Changelog](https://github.com/Akash-Sriram/morphe-google-photos/releases/tag/v1.20.0))
  ⚙️ » Patches: `SysAdminDoc/HushGram/patches-0.0.26.mpp` ([Changelog](https://github.com/SysAdminDoc/HushGram/releases/tag/v0.0.26))
+> ⚙️ » Patches: `hxreborn/morphe-patches/patches-1.111.0-dev.1.mpp` ([Changelog](https://github.com/hxreborn/morphe-patches/releases/tag/v1.111.0-dev.1))
+ ⚙️ » Patches: `MorpheApp/morphe-patches/patches-2.8.0-dev.2.mpp` ([Changelog](https://github.com/MorpheApp/morphe-patches/releases/tag/v2.8.0-dev.2))
  ⚙️ » Patches: `SysAdminDoc/HushThreads/patches-0.0.20.mpp` ([Changelog](https://github.com/SysAdminDoc/HushThreads/releases/tag/v0.0.20))      
+ ⚙️ » Patches: `crimera/piko/patches-3.13.0-dev.5.mpp` ([Changelog](https://github.com/crimera/piko/releases/tag/v3.13.0-dev.5))  
