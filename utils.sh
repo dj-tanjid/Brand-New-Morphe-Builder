@@ -50,7 +50,7 @@ wpr() {
 }
 
 _clean_tmp() {
-	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv ./${TEMP_DIR}/apkeep_tmp.* ./${TEMP_DIR}/dup_libs.*
+	rm -rf ./${TEMP_DIR}/*tmp.* ./${TEMP_DIR}/*tmp_* ./${TEMP_DIR}/*/*tmp.* ./${TEMP_DIR}/*-temporary-files ./*-temporary-files ./${TEMP_DIR}/patches_cl_map.tsv ./${TEMP_DIR}/apkeep_tmp.* ./${TEMP_DIR}/dup_libs.* ./${TEMP_DIR}/apkpure_vc.*
 }
 
 abort() {
@@ -696,8 +696,9 @@ setup_python_backend() {
 		export PIP_BREAK_SYSTEM_PACKAGES=1
 		python3 -m pip install -q "curl_cffi>=0.17.0" "beautifulsoup4>=4.15.0" "urllib3>=2.8.0" requests >/dev/null 2>&1 || true
 		cat << 'EOF' > "$TEMP_DIR/network_engine.py"
-import sys, os, re, time, json, random
-from urllib.parse import urljoin
+import sys, os, re, time, json, random, socket, zipfile, io
+from urllib.parse import urljoin, urlsplit, unquote
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 def log(msg):
     sys.stderr.write(f"[Scraper] {msg}\n")
@@ -717,7 +718,183 @@ except ImportError as e:
 COOKIE_JAR = "/tmp/apkmirror_cookies.json"
 BROWSER_CFG = "/tmp/apkmirror_browser.txt"
 UA_CFG = "/tmp/apkmirror_ua.txt"
+PROXY_CFG = "/tmp/apkmirror_proxy.txt"
+ALIVE_PROXIES_CACHE = "/tmp/apkmirror_alive_proxies.json"
+FAILED_PROXIES_CACHE = "/tmp/apkmirror_failed_proxies.json"
+LAST_GOOD_PROXY_CFG = "/tmp/apkmirror_last_proxy.txt"
+
 SOLVER_URL = os.getenv("CF_SOLVER_URL", "http://localhost:8191")
+LEGACY_SOLVER_URL = os.getenv("CF_LEGACY_SOLVER_URL", "http://localhost:8000")
+PROXY_FILE = os.getenv("PROXY_FILE", "proxies.txt")
+PROXY_TCP_TIMEOUT = float(os.getenv("PROXY_TCP_TIMEOUT", "5.0"))
+MAX_PROXY_ATTEMPTS = int(os.getenv("CF_MAX_PROXY_ATTEMPTS", "5"))
+
+def mask_proxy(proxy_url):
+    if not proxy_url:
+        return "direct"
+    try:
+        parts = urlsplit(proxy_url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        auth = "***@" if parts.username else ""
+        return f"{parts.scheme}://{auth}{host}{port}"
+    except Exception:
+        return "proxy"
+
+def parse_byparr_proxy_headers(proxy_url):
+    if not proxy_url:
+        return {}
+    parts = urlsplit(proxy_url)
+    if not parts.scheme or not parts.hostname:
+        return {}
+    server = f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    hdrs = {"X-Proxy-Server": server}
+    if parts.username:
+        hdrs["X-Proxy-Username"] = unquote(parts.username)
+    if parts.password:
+        hdrs["X-Proxy-Password"] = unquote(parts.password)
+    return hdrs
+
+def load_configured_proxies():
+    raw_entries = []
+    for env_name in ("PROXY_URLS", "PROXY_URL"):
+        env_val = os.getenv(env_name, "").strip()
+        if env_val:
+            raw_entries.extend(re.split(r"[\r\n,]+", env_val))
+
+    if PROXY_FILE and os.path.isfile(PROXY_FILE):
+        try:
+            with open(PROXY_FILE, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    cleaned = line.split("#", 1)[0].strip()
+                    if cleaned:
+                        raw_entries.append(cleaned)
+        except Exception as e:
+            log(f"Could not read {PROXY_FILE}: {e}")
+
+    deduped = []
+    seen = set()
+    for raw in raw_entries:
+        cand = raw.strip()
+        if not cand or cand.startswith("#"):
+            continue
+        if "://" not in cand:
+            cand = f"http://{cand}"
+        if cand not in seen:
+            seen.add(cand)
+            deduped.append(cand)
+    return deduped
+
+def _load_failed_proxies():
+    try:
+        if os.path.exists(FAILED_PROXIES_CACHE):
+            with open(FAILED_PROXIES_CACHE, "r", encoding="utf-8") as f:
+                return set(json.load(f))
+    except Exception:
+        pass
+    return set()
+
+def _mark_proxy_failed(proxy_url):
+    if not proxy_url:
+        return
+    failed = _load_failed_proxies()
+    failed.add(proxy_url)
+    try:
+        with open(FAILED_PROXIES_CACHE, "w", encoding="utf-8") as f:
+            json.dump(sorted(failed), f)
+    except Exception:
+        pass
+    try:
+        if os.path.exists(LAST_GOOD_PROXY_CFG):
+            with open(LAST_GOOD_PROXY_CFG, "r", encoding="utf-8") as f:
+                if f.read().strip() == proxy_url:
+                    os.remove(LAST_GOOD_PROXY_CFG)
+    except Exception:
+        pass
+
+def _get_last_good_proxy():
+    try:
+        if os.path.exists(LAST_GOOD_PROXY_CFG):
+            with open(LAST_GOOD_PROXY_CFG, "r", encoding="utf-8") as f:
+                p = f.read().strip()
+                if p:
+                    return p
+    except Exception:
+        pass
+    return None
+
+def _save_last_good_proxy(proxy_url):
+    if not proxy_url:
+        return
+    try:
+        with open(LAST_GOOD_PROXY_CFG, "w", encoding="utf-8") as f:
+            f.write(proxy_url)
+    except Exception:
+        pass
+
+def _measure_proxy_tcp(proxy_url, timeout=PROXY_TCP_TIMEOUT):
+    parts = urlsplit(proxy_url)
+    host = parts.hostname
+    port = parts.port or (1080 if parts.scheme.startswith("socks") else 8080)
+    if not host:
+        return proxy_url, None
+    t0 = time.monotonic()
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        sock.close()
+        return proxy_url, elapsed_ms
+    except Exception:
+        return proxy_url, None
+
+def get_reachable_proxies():
+    configured = load_configured_proxies()
+    if not configured:
+        return []
+
+    failed = _load_failed_proxies()
+    last_good = _get_last_good_proxy()
+
+    # Reuse cached TCP probe result within the same CI run (15 min TTL)
+    alive = None
+    try:
+        if os.path.exists(ALIVE_PROXIES_CACHE):
+            with open(ALIVE_PROXIES_CACHE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if (
+                time.time() - cached.get("ts", 0) < 900
+                and cached.get("count") == len(configured)
+            ):
+                alive = [p for p in cached.get("alive", []) if p in configured]
+    except Exception:
+        alive = None
+
+    if alive is None:
+        t0 = time.monotonic()
+        results = []
+        workers = min(32, max(1, len(configured)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_measure_proxy_tcp, p, PROXY_TCP_TIMEOUT) for p in configured]
+            for fut in as_completed(futs):
+                p, ms = fut.result()
+                if ms is not None:
+                    results.append((p, ms))
+        results.sort(key=lambda x: x[1])
+        alive = [p for p, _ in results]
+        elapsed = time.monotonic() - t0
+        sample = ", ".join(f"{mask_proxy(p)} ({int(ms)}ms)" for p, ms in results[:5])
+        extra = f" (+{len(results)-5} more)" if len(results) > 5 else ""
+        log(f"Parallel TCP proxy probe: {len(alive)}/{len(configured)} reachable in {elapsed:.1f}s" + (f" -> {sample}{extra}" if sample else ""))
+        try:
+            with open(ALIVE_PROXIES_CACHE, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "count": len(configured), "alive": alive}, f)
+        except Exception:
+            pass
+
+    ordered = [p for p in alive if p not in failed]
+    if last_good and last_good in ordered:
+        ordered = [last_good] + [p for p in ordered if p != last_good]
+    return ordered
 
 def is_arch_compat(row_arch, target_arch):
     ra = (row_arch or "").lower()
@@ -732,10 +909,13 @@ class Scraper:
     def __init__(self):
         self.session = None
         self.current_browser = "chrome"
-        
-    def _create_session(self, browser):
+        self.current_proxy = None
+
+    def _create_session(self, browser, proxy=None):
         sess = cffi_requests.Session(impersonate=browser)
         sess.headers.update({"Accept-Language": "en-US,en;q=0.9"})
+        if proxy:
+            sess.proxies = {"http": proxy, "https": proxy}
         return sess
 
     def save_state(self):
@@ -745,13 +925,24 @@ class Scraper:
                 with open(COOKIE_JAR, "w") as f: json.dump(self.session.cookies.get_dict(), f)
                 if "User-Agent" in self.session.headers:
                     with open(UA_CFG, "w") as f: f.write(self.session.headers["User-Agent"])
+                if self.current_proxy:
+                    with open(PROXY_CFG, "w") as f: f.write(self.current_proxy)
+                elif os.path.exists(PROXY_CFG):
+                    os.remove(PROXY_CFG)
             except Exception: pass
 
     def load_state(self):
         try:
             if os.path.exists(BROWSER_CFG) and os.path.exists(COOKIE_JAR):
                 with open(BROWSER_CFG, "r") as f: self.current_browser = f.read().strip()
-                self.session = self._create_session(self.current_browser)
+                saved_proxy = None
+                if os.path.exists(PROXY_CFG):
+                    with open(PROXY_CFG, "r") as f:
+                        saved_proxy = f.read().strip() or None
+                if saved_proxy and saved_proxy in _load_failed_proxies():
+                    return False
+                self.current_proxy = saved_proxy
+                self.session = self._create_session(self.current_browser, proxy=saved_proxy)
                 with open(COOKIE_JAR, "r") as f:
                     for k, v in json.load(f).items():
                         self.session.cookies.set(k, v)
@@ -764,11 +955,11 @@ class Scraper:
         return False
 
     def clear_state(self):
-        try:
-            if os.path.exists(BROWSER_CFG): os.remove(BROWSER_CFG)
-            if os.path.exists(COOKIE_JAR): os.remove(COOKIE_JAR)
-            if os.path.exists(UA_CFG): os.remove(UA_CFG)
-        except Exception: pass
+        self.current_proxy = None
+        for p in (BROWSER_CFG, COOKIE_JAR, UA_CFG, PROXY_CFG):
+            try:
+                if os.path.exists(p): os.remove(p)
+            except Exception: pass
 
     class _SolverResponse:
         def __init__(self, text, status_code=200, url=""):
@@ -777,13 +968,14 @@ class Scraper:
             self.url = url
             self.content = self.text.encode("utf-8", errors="ignore")
 
-    def _apply_solver_cookies(self, cookies, user_agent):
+    def _apply_solver_cookies(self, cookies, user_agent, proxy=None):
         if not cookies and not user_agent:
             return False
         self.clear_state()
         browser = "firefox" if user_agent and "firefox" in user_agent.lower() else "chrome"
         self.current_browser = browser
-        sess = self._create_session(browser)
+        self.current_proxy = proxy
+        sess = self._create_session(browser, proxy=proxy)
 
         if isinstance(cookies, dict):
             for k, v in cookies.items():
@@ -804,17 +996,25 @@ class Scraper:
             sess.headers["User-Agent"] = user_agent
         self.session = sess
         self.save_state()
+        if proxy:
+            _save_last_good_proxy(proxy)
         return True
 
-    def _solve_via_docker_service(self, url):
+    def _solve_via_byparr(self, url, proxy=None, max_timeout_ms=40000):
         solver_base = SOLVER_URL.rstrip("/")
-        # 1. Try Byparr / FlareSolverr /v1 API (returns both solved HTML and cookies)
+        if not solver_base:
+            return False, None
+        route_lbl = mask_proxy(proxy)
         try:
-            log(f"Attempting Cloudflare solve via Byparr (/v1) for {url}...")
+            log(f"Attempting Cloudflare solve via Byparr (/v1, {route_lbl}) for {url}...")
+            req_headers = {"Content-Type": "application/json"}
+            if proxy:
+                req_headers.update(parse_byparr_proxy_headers(proxy))
             resp = requests.post(
                 f"{solver_base}/v1",
-                json={"cmd": "request.get", "url": url, "maxTimeout": 60000},
-                timeout=75,
+                headers=req_headers,
+                json={"cmd": "request.get", "url": url, "maxTimeout": max_timeout_ms},
+                timeout=(max_timeout_ms / 1000.0) + 15,
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -824,36 +1024,80 @@ class Scraper:
                     user_agent = sol.get("userAgent") or sol.get("user_agent") or ""
                     html = sol.get("response") or ""
                     sol_status = int(sol.get("status") or 200)
-                    self._apply_solver_cookies(cookies, user_agent)
-                    log("Byparr Cloudflare bypass synchronized successfully.")
+                    self._apply_solver_cookies(cookies, user_agent, proxy=proxy)
+                    log(f"Byparr Cloudflare bypass synchronized ({route_lbl}).")
                     return True, self._SolverResponse(html, status_code=sol_status, url=sol.get("url", url))
-                log(f"Byparr solver returned status={data.get('status')}: {data.get('message', '')}")
+                log(f"Byparr ({route_lbl}) returned status={data.get('status')}: {data.get('message', '')}")
             elif resp.status_code not in (404, 405):
-                log(f"Byparr solver returned HTTP {resp.status_code}")
-        except Exception as e:
-            log(f"Byparr solver error: {e}")
-
-        # 2. Backward-compatible fallback to legacy /cookies API
-        try:
-            resp = requests.get(f"{solver_base}/cookies", params={"url": url}, timeout=60)
-            if resp.status_code == 200:
-                data = resp.json()
-                cookies = data.get("cookies", {})
-                user_agent = data.get("user_agent")
-                if cookies and user_agent:
-                    self._apply_solver_cookies(cookies, user_agent)
-                    log("Cloudflare bypass cookies synchronized successfully (legacy API).")
-                    return True, None
-        except Exception:
+                log(f"Byparr ({route_lbl}) returned HTTP {resp.status_code}")
+        except requests.exceptions.ConnectionError:
             pass
+        except Exception as e:
+            log(f"Byparr ({route_lbl}) error: {e}")
+        return False, None
+
+    def _solve_via_legacy_cfbypass(self, url, proxy=None, req_timeout=45):
+        bases = []
+        if LEGACY_SOLVER_URL:
+            bases.append(LEGACY_SOLVER_URL.rstrip("/"))
+        if SOLVER_URL and SOLVER_URL.rstrip("/") not in bases:
+            bases.append(SOLVER_URL.rstrip("/"))
+
+        route_lbl = mask_proxy(proxy)
+        for base in bases:
+            params = {"url": url}
+            if proxy:
+                params["proxy"] = proxy
+            try:
+                log(f"Attempting Cloudflare solve via Brave/DrissionPage (/cookies, {route_lbl}) for {url}...")
+                resp = requests.get(f"{base}/cookies", params=params, timeout=req_timeout)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    cookies = data.get("cookies", {})
+                    user_agent = data.get("user_agent")
+                    if cookies and user_agent:
+                        self._apply_solver_cookies(cookies, user_agent, proxy=proxy)
+                        log(f"Brave/DrissionPage cookies synchronized ({route_lbl}).")
+                        return True, None
+                elif resp.status_code not in (404, 405):
+                    log(f"Brave/DrissionPage ({route_lbl}) /cookies returned HTTP {resp.status_code}")
+            except requests.exceptions.ConnectionError:
+                continue
+            except Exception as e:
+                log(f"Brave/DrissionPage ({route_lbl}) error: {e}")
+
+            # Try /html endpoint on the same Brave/DrissionPage service if /cookies did not succeed
+            try:
+                resp_h = requests.get(f"{base}/html", params=params, timeout=req_timeout)
+                if resp_h.status_code == 200 and resp_h.text:
+                    sr = self._SolverResponse(resp_h.text, status_code=200, url=url)
+                    if not self.is_challenge(sr):
+                        if proxy:
+                            _save_last_good_proxy(proxy)
+                            self.current_proxy = proxy
+                        log(f"Brave/DrissionPage /html returned solved page ({route_lbl}).")
+                        return True, sr
+            except Exception:
+                pass
 
         return False, None
+
+    def _solve_via_docker_service(self, url, proxy=None):
+        solved, solver_resp = self._solve_via_byparr(url, proxy=proxy)
+        if solved:
+            return True, solver_resp
+        return self._solve_via_legacy_cfbypass(url, proxy=proxy)
 
     def is_challenge(self, r):
         if not r: return True
         if r.status_code in (403, 503, 429): return True
         body = (r.text or "").lower()
-        return "cf-browser-verification" in body or "just a moment" in body or "attention required" in body
+        return (
+            "cf-browser-verification" in body
+            or "just a moment" in body
+            or "attention required" in body
+            or "checking your browser" in body
+        )
 
     def _normalize_solver_response(self, r):
         if not r or not r.text:
@@ -872,13 +1116,61 @@ class Scraper:
                         pass
         return r
 
+    def _try_via_proxies(self, url, headers):
+        proxies = get_reachable_proxies()
+        if not proxies:
+            return None, None
+
+        candidates = proxies[:MAX_PROXY_ATTEMPTS]
+        log(f"Direct checks blocked; trying up to {len(candidates)} reachable proxy(ies)...")
+
+        for proxy in candidates:
+            route_lbl = mask_proxy(proxy)
+            # 1. Fast direct curl_cffi attempt through proxy (often bypasses CF in ~2s with clean IP)
+            for browser in ("chrome", "firefox"):
+                try:
+                    sess = self._create_session(browser, proxy=proxy)
+                    r = sess.get(url, headers=headers, timeout=15, allow_redirects=True)
+                    if not self.is_challenge(r):
+                        self.session = sess
+                        self.current_browser = browser
+                        self.current_proxy = proxy
+                        self.save_state()
+                        _save_last_good_proxy(proxy)
+                        log(f"Proxy {route_lbl} cleared page directly via curl_cffi ({browser}).")
+                        return BeautifulSoup(r.text, 'html.parser'), r
+                except Exception:
+                    break
+
+            # 2. Try Byparr + Brave/DrissionPage through this proxy
+            solved, solver_resp = self._solve_via_docker_service(url, proxy=proxy)
+            if solved:
+                if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
+                    norm_resp = self._normalize_solver_response(solver_resp)
+                    return BeautifulSoup(norm_resp.text, 'html.parser'), norm_resp
+                if self.session:
+                    try:
+                        r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
+                        if not self.is_challenge(r):
+                            self.save_state()
+                            _save_last_good_proxy(proxy)
+                            return BeautifulSoup(r.text, 'html.parser'), r
+                    except Exception:
+                        pass
+
+            log(f"Evicting proxy {route_lbl} for remainder of run.")
+            _mark_proxy_failed(proxy)
+
+        return None, None
+
     def get_soup(self, url, referer=None, force_solve=False):
         headers = {"Referer": referer} if referer else {}
-        time.sleep(random.uniform(1.5, 3.0))
-        
+        time.sleep(random.uniform(1.0, 2.2))
+
         if not force_solve:
             if not (self.load_state() or self.session):
                 self.current_browser = "chrome"
+                self.current_proxy = None
                 self.session = self._create_session("chrome")
             try:
                 r = self.session.get(url, headers=headers, timeout=20, allow_redirects=True)
@@ -886,9 +1178,13 @@ class Scraper:
                     self.save_state()
                     return BeautifulSoup(r.text, 'html.parser'), r
             except Exception:
-                pass
+                if self.current_proxy:
+                    log(f"Cached proxy {mask_proxy(self.current_proxy)} errored; evicting.")
+                    _mark_proxy_failed(self.current_proxy)
+                    self.clear_state()
 
-        solved, solver_resp = self._solve_via_docker_service(url)
+        # 1. Try local dual solvers (Byparr + Brave/DrissionPage) on direct connection
+        solved, solver_resp = self._solve_via_docker_service(url, proxy=None)
         if solved:
             if solver_resp and solver_resp.text and not self.is_challenge(solver_resp):
                 norm_resp = self._normalize_solver_response(solver_resp)
@@ -902,75 +1198,251 @@ class Scraper:
                 except Exception:
                     pass
 
+        # 2. Direct curl_cffi browser fingerprint rotation
         self.clear_state()
-        browsers = ["chrome", "chrome152", "chrome150", "chrome146", "chrome142", "safari", "firefox"]
+        browsers = ["chrome", "chrome152", "chrome150", "chrome146", "safari", "firefox"]
         random.shuffle(browsers)
-        
+
         for browser in browsers:
             try:
-                time.sleep(random.uniform(2.5, 4.5))
+                time.sleep(random.uniform(1.5, 2.5))
                 new_session = self._create_session(browser)
-                r = new_session.get(url, headers=headers, timeout=20, allow_redirects=True)
-                
+                r = new_session.get(url, headers=headers, timeout=18, allow_redirects=True)
                 if self.is_challenge(r):
                     continue
-                    
                 self.session = new_session
                 self.current_browser = browser
+                self.current_proxy = None
                 self.save_state()
                 return BeautifulSoup(r.text, 'html.parser'), r
             except Exception:
-                time.sleep(1)
-                
-        log("All browsers failed Cloudflare checks.")
+                time.sleep(0.5)
+
+        # 3. Proxy pool fallback (proxies.txt / PROXY_URLS)
+        soup_p, r_p = self._try_via_proxies(url, headers)
+        if soup_p is not None:
+            return soup_p, r_p
+
+        log("All browsers, solvers, and proxies failed Cloudflare checks.")
         return None, None
 
+    def _save_apk_bytes(self, content, dest_path, is_bundle):
+        real_is_bundle = is_bundle
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                names = z.namelist()
+                has_inner_apks = any(n.endswith(".apk") for n in names)
+                if has_inner_apks:
+                    real_is_bundle = True
+                elif "AndroidManifest.xml" in names or any(n.startswith("classes") for n in names):
+                    real_is_bundle = False
+        except Exception:
+            pass
+
+        real_dest = f"{dest_path}.apkm" if real_is_bundle else dest_path
+        with open(real_dest, "wb") as f:
+            f.write(content)
+        with open(f"{dest_path}.is_bundle", "w") as f:
+            f.write("true" if real_is_bundle else "false")
+        return real_dest
+
     def download(self, url, dest_path, is_bundle, referer):
-        import zipfile
         headers = {"Referer": referer} if referer else {}
-        log(f"Downloading file: {url}")
+        log(f"Downloading file: {url} (route={mask_proxy(self.current_proxy)})")
         r_file = None
         if self.session:
             try:
-                r_file = self.session.get(url, headers=headers, timeout=300)
+                r_file = self.session.get(url, headers=headers, timeout=300, allow_redirects=True)
             except Exception as e:
                 log(f"Initial download request error: {e}")
+
+        # If proxied download timed out or failed, also try direct CDN fetch once
+        if (not r_file or r_file.status_code != 200 or not r_file.content.startswith(b"PK")) and self.current_proxy:
+            try:
+                log("Proxied binary download failed; trying direct CDN download...")
+                direct_sess = self._create_session(self.current_browser or "chrome")
+                r_file = direct_sess.get(url, headers=headers, timeout=300, allow_redirects=True)
+            except Exception as e:
+                log(f"Direct CDN fallback error: {e}")
 
         if not r_file or r_file.status_code != 200 or not r_file.content.startswith(b"PK"):
             status = r_file.status_code if r_file else "None"
             log(f"Download attempt returned HTTP {status}. Triggering Cloudflare solver bypass...")
             solve_target = referer if referer else url
-            solved_dl, _ = self._solve_via_docker_service(solve_target)
+            solved_dl, _ = self._solve_via_docker_service(solve_target, proxy=self.current_proxy)
             if solved_dl and self.session:
                 if referer:
                     headers["Referer"] = referer
                 try:
-                    r_file = self.session.get(url, headers=headers, timeout=300)
+                    r_file = self.session.get(url, headers=headers, timeout=300, allow_redirects=True)
                 except Exception as e:
                     log(f"Retry download error: {e}")
 
         if r_file and r_file.status_code == 200 and r_file.content.startswith(b"PK"):
-            real_is_bundle = is_bundle
-            if is_bundle:
-                try:
-                    import io
-                    with zipfile.ZipFile(io.BytesIO(r_file.content)) as z:
-                        names = z.namelist()
-                        has_inner_apks = any(n.endswith(".apk") for n in names)
-                        if not has_inner_apks and ("AndroidManifest.xml" in names or any(n.startswith("classes") for n in names)):
-                            real_is_bundle = False
-                except Exception:
-                    pass
-
-            real_dest = f"{dest_path}.apkm" if real_is_bundle else dest_path
-            with open(real_dest, "wb") as f: f.write(r_file.content)
-            with open(f"{dest_path}.is_bundle", "w") as f: f.write("true" if real_is_bundle else "false")
+            self._save_apk_bytes(r_file.content, dest_path, is_bundle)
             log("SUCCESS")
         else:
             status = r_file.status_code if r_file else "No response"
             valid_pk = r_file.content.startswith(b"PK") if (r_file and r_file.content) else False
             log(f"Download failed. HTTP {status}. Valid Zip: {valid_pk}")
             sys.exit(1)
+
+def download_apkpure_direct(pkg_name, version, dest_path, arch="arm64-v8a", version_code="", include_stock=""):
+    if arch == "arm-v7a":
+        arch = "armeabi-v7a"
+    abi_hdr = arch if arch not in ("all", "both", "universal", "") else "arm64-v8a,armeabi-v7a"
+    prefer_xapk = (include_stock == "split")
+
+    def _is_valid_zip_file(path):
+        try:
+            with open(path, "rb") as f:
+                if f.read(2) != b"PK":
+                    return False, False
+            with zipfile.ZipFile(path, "r") as z:
+                names = z.namelist()
+                if not names:
+                    return False, False
+                has_apks = any(n.endswith(".apk") for n in names)
+                has_manifest = "AndroidManifest.xml" in names
+                if not has_apks and not has_manifest:
+                    return False, False
+                return True, has_apks
+        except Exception:
+            return False, False
+
+    def _has_meta_dex_spo(path, is_bundle):
+        if pkg_name != "com.facebook.katana":
+            return False
+        target_marker = "assets/secondary-program-dex-jars/store-0.dex.spo"
+        try:
+            with zipfile.ZipFile(path, "r") as z:
+                names = z.namelist()
+                if target_marker in names:
+                    return True
+                if is_bundle:
+                    for inner in names:
+                        if inner.endswith(".apk") and (inner in ("base.apk", f"{pkg_name}.apk") or "split" not in inner):
+                            try:
+                                raw = z.read(inner)
+                                with zipfile.ZipFile(io.BytesIO(raw), "r") as iz:
+                                    if target_marker in iz.namelist():
+                                        return True
+                            except Exception:
+                                pass
+        except Exception:
+            pass
+        return False
+
+    def _stream_download(dl_url, extra_headers=None):
+        sess = cffi_requests.Session(impersonate="chrome")
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if extra_headers:
+            hdrs.update(extra_headers)
+        tmp_out = f"{dest_path}.apkpure_tmp"
+        try:
+            if os.path.exists(tmp_out):
+                os.remove(tmp_out)
+            r = sess.get(dl_url, headers=hdrs, timeout=180, allow_redirects=True)
+            if r.status_code != 200 or not r.content or not r.content.startswith(b"PK"):
+                log(f"[APKPure] {dl_url} -> HTTP {r.status_code} (zip={bool(r.content and r.content.startswith(b'PK'))})")
+                return None, False
+            with open(tmp_out, "wb") as fh:
+                fh.write(r.content)
+            ok, is_bundle = _is_valid_zip_file(tmp_out)
+            if not ok:
+                os.remove(tmp_out)
+                return None, False
+            if _has_meta_dex_spo(tmp_out, is_bundle):
+                log(f"[APKPure] Rejected Android 9 Facebook build (contains store-0.dex.spo) from {dl_url}")
+                os.remove(tmp_out)
+                return None, False
+            return tmp_out, is_bundle
+        except Exception as e:
+            log(f"[APKPure] Download error for {dl_url}: {e}")
+            try:
+                if os.path.exists(tmp_out):
+                    os.remove(tmp_out)
+            except Exception:
+                pass
+            return None, False
+
+    def _finalize(tmp_file, is_bundle):
+        final_dest = f"{dest_path}.apkm" if is_bundle else dest_path
+        os.replace(tmp_file, final_dest)
+        with open(f"{dest_path}.is_bundle", "w") as f:
+            f.write("true" if is_bundle else "false")
+        log("SUCCESS")
+        return True
+
+    # Tier 1: Direct d.apkpure.com by exact versionCode
+    if version_code:
+        kind_order = ["XAPK", "APK"] if prefer_xapk else ["XAPK", "APK"]
+        candidates = []
+        for kind in kind_order:
+            candidates.append(f"https://d.apkpure.com/b/{kind}/{pkg_name}?versionCode={version_code}")
+            if arch not in ("all", "both", "universal", ""):
+                candidates.append(f"https://d.apkpure.com/b/{kind}/{pkg_name}?versionCode={version_code}&nc={arch}&sv=34")
+        for cand_url in candidates:
+            log(f"[APKPure] Trying direct versionCode URL: {cand_url}")
+            tmp_f, is_b = _stream_download(cand_url)
+            if tmp_f:
+                return _finalize(tmp_f, is_b)
+
+    # Tier 2: APKPure mobile JSON API (x-sv: 34 = Android 14, avoids Android 9 .dex.spo variants)
+    try:
+        api_url = f"https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name={pkg_name}"
+        log(f"[APKPure] Querying mobile API (Android 14 / {abi_hdr}) for {pkg_name}...")
+        sess = cffi_requests.Session(impersonate="chrome")
+        api_hdrs = {
+            "x-cv": "3172501",
+            "x-sv": "34",
+            "x-abis": abi_hdr,
+            "x-supported-abis": abi_hdr,
+            "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Pro Build/UQ1A.240205.004)",
+            "Accept": "application/json",
+        }
+        r_api = sess.get(api_url, headers=api_hdrs, timeout=25)
+        if r_api.status_code == 200:
+            payload = r_api.json()
+            entries = payload.get("version_list") or payload.get("data") or []
+            if isinstance(entries, dict):
+                entries = entries.get("version_list") or entries.get("list") or []
+            norm_target = re.sub(r"\s+", "", (version or "")).lower()
+
+            matched_urls = []
+            # Pass 1: exact version_code match
+            if version_code:
+                for item in entries:
+                    vc = str(item.get("version_code") or item.get("versionCode") or "").strip()
+                    if vc == str(version_code):
+                        asset = item.get("asset") or {}
+                        u = asset.get("url") or item.get("download_url") or item.get("url")
+                        if u:
+                            matched_urls.append(u)
+            # Pass 2: version_name match (only when no specific version_code required)
+            if not matched_urls and not version_code and norm_target:
+                for item in entries:
+                    vn = re.sub(r"\s+", "", str(item.get("version_name") or item.get("versionName") or "")).lower()
+                    if vn == norm_target:
+                        asset = item.get("asset") or {}
+                        u = asset.get("url") or item.get("download_url") or item.get("url")
+                        if u:
+                            matched_urls.append(u)
+
+            for u in matched_urls:
+                log(f"[APKPure] Trying mobile API asset URL...")
+                tmp_f, is_b = _stream_download(u, extra_headers=api_hdrs)
+                if tmp_f:
+                    return _finalize(tmp_f, is_b)
+        else:
+            log(f"[APKPure] Mobile API returned HTTP {r_api.status_code}")
+    except Exception as e:
+        log(f"[APKPure] Mobile API error: {e}")
+
+    return False
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -1183,6 +1655,9 @@ def main():
         search_url = base_url
         log(f"Checking APKMirror app page: {base_url}")
         soup_base, _ = scraper.get_soup(base_url)
+        if soup_base is None:
+            log("APKMirror base page blocked by Cloudflare after all bypass attempts; skipping redundant search retries.")
+            sys.exit(1)
         release_url = extract_release_url(soup_base, require_cat=True)
 
         if not release_url:
@@ -1530,6 +2005,17 @@ def main():
 
         scraper.download(final_dl_url, dest_path, is_bundle, dl_page_url)
 
+    # ------------------ APKPURE DIRECT / VERSIONCODE HANDLER ------------------
+    elif mode == "apkpure_dl":
+        pkg_name = url.strip()
+        version = sys.argv[3].strip() if len(sys.argv) > 3 else ""
+        dest_path = sys.argv[4].strip() if len(sys.argv) > 4 else ""
+        arch = sys.argv[5].strip() if len(sys.argv) > 5 else "arm64-v8a"
+        version_code = sys.argv[6].strip() if len(sys.argv) > 6 else ""
+        include_stock = sys.argv[7].strip() if len(sys.argv) > 7 else ""
+        if not download_apkpure_direct(pkg_name, version, dest_path, arch, version_code, include_stock):
+            sys.exit(1)
+
 if __name__ == "__main__":
     main()
 EOF
@@ -1691,7 +2177,7 @@ get_direct_vers() { cut -d- -f2 <<<"${__DIRECT_APKNAME__:-}"; }
 get_direct_pkg_name() { cut -d- -f1 <<<"${__DIRECT_APKNAME__:-}"; }
 get_direct_resp() { __DIRECT_APKNAME__=$(awk -F/ '{print $NF}' <<<"$1"); }
 
-# -------------------- apkeep (APKPure fallback) --------------------
+# -------------------- apkpure / apkeep fallback --------------------
 get_apkeep() {
 	local apkeep_bin="${TEMP_DIR}/apkeep"
 	if [[ -x "$apkeep_bin" ]]; then return 0; fi
@@ -1718,8 +2204,91 @@ get_apkeep() {
 	[[ -x "$apkeep_bin" ]]
 }
 
+validate_apkpure_file() {
+	local file_path=$1 pkg_name=$2 req_vcode=${3:-}
+	[[ -f "$file_path" ]] || return 1
+
+	# 1. Validate ZIP integrity and guard against legacy Android 9 Facebook (.dex.spo) builds
+	local check_res
+	check_res=$(python3 - "$file_path" "$pkg_name" << 'PYEOF'
+import io, sys, zipfile
+p, pkg = sys.argv[1], sys.argv[2]
+try:
+    with open(p, "rb") as f:
+        if f.read(2) != b"PK":
+            print("INVALID_ZIP")
+            sys.exit(0)
+    with zipfile.ZipFile(p, "r") as z:
+        names = z.namelist()
+        is_bundle = any(n.endswith(".apk") for n in names)
+        if not is_bundle and "AndroidManifest.xml" not in names:
+            print("INVALID_ZIP")
+            sys.exit(0)
+        if pkg == "com.facebook.katana":
+            marker = "assets/secondary-program-dex-jars/store-0.dex.spo"
+            if marker in names:
+                print("REJECT_DEX_SPO")
+                sys.exit(0)
+            if is_bundle:
+                for inner in names:
+                    if inner.endswith(".apk") and (inner in ("base.apk", f"{pkg}.apk") or "split" not in inner):
+                        try:
+                            with zipfile.ZipFile(io.BytesIO(z.read(inner)), "r") as iz:
+                                if marker in iz.namelist():
+                                    print("REJECT_DEX_SPO")
+                                    sys.exit(0)
+                        except Exception:
+                            pass
+        print("BUNDLE" if is_bundle else "APK")
+except Exception:
+    print("INVALID_ZIP")
+PYEOF
+)
+
+	if [[ "$check_res" == "REJECT_DEX_SPO" ]]; then
+		wpr "Rejected legacy Android 9 Facebook archive (contains store-0.dex.spo): $file_path"
+		return 1
+	elif [[ "$check_res" != "BUNDLE" && "$check_res" != "APK" ]]; then
+		wpr "Rejected invalid APKPure archive: $file_path"
+		return 1
+	fi
+
+	# 2. If an exact versionCode was requested, verify it via aapt/aapt2 when available
+	if [[ -n "$req_vcode" ]]; then
+		local aapt_bin=""
+		if command -v aapt >/dev/null 2>&1; then aapt_bin=$(command -v aapt)
+		elif command -v aapt2 >/dev/null 2>&1; then aapt_bin=$(command -v aapt2)
+		elif [[ -n "${ANDROID_HOME:-}" ]]; then aapt_bin=$(find "$ANDROID_HOME/build-tools" -name "aapt" -type f 2>/dev/null | sort -V | tail -1)
+		elif [[ -f "${AAPT2:-}" ]]; then aapt_bin="$AAPT2"; fi
+
+		if [[ -n "$aapt_bin" && -x "$aapt_bin" ]]; then
+			local check_apk="$file_path" tmp_vc_dir=""
+			if [[ "$check_res" == "BUNDLE" ]]; then
+				tmp_vc_dir=$(mktemp -d -p "$TEMP_DIR" apkpure_vc.XXXXXX)
+				unzip -o -q -j "$file_path" "base.apk" -d "$tmp_vc_dir" >/dev/null 2>&1 \
+					|| unzip -o -q -j "$file_path" "${pkg_name}.apk" -d "$tmp_vc_dir" >/dev/null 2>&1 \
+					|| unzip -o -q -j "$file_path" "*.apk" -d "$tmp_vc_dir" >/dev/null 2>&1
+				check_apk=$(find "$tmp_vc_dir" -name "*.apk" | head -1)
+			fi
+			if [[ -n "$check_apk" && -f "$check_apk" ]]; then
+				local actual_vc
+				actual_vc=$( ("$aapt_bin" dump badging "$check_apk" 2>/dev/null || true) | grep -m1 "versionCode=" | sed -E "s/.*versionCode='([0-9]+)'.*/\1/" )
+				if [[ -n "$actual_vc" && "$actual_vc" != "$req_vcode" ]]; then
+					wpr "Rejected APKPure archive for ${pkg_name}: versionCode mismatch (got ${actual_vc}, wanted ${req_vcode})"
+					[[ -n "$tmp_vc_dir" ]] && rm -rf "$tmp_vc_dir"
+					return 1
+				fi
+			fi
+			[[ -n "$tmp_vc_dir" ]] && rm -rf "$tmp_vc_dir"
+		fi
+	fi
+
+	echo "$check_res"
+	return 0
+}
+
 dl_apkeep() {
-	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-}
+	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-} vcode=${6:-}
 	get_apkeep || return 1
 
 	local apkeep_bin="${TEMP_DIR}/apkeep"
@@ -1752,7 +2321,7 @@ dl_apkeep() {
 
 	local apkeep_dir
 	apkeep_dir=$(mktemp -d -p "$TEMP_DIR" apkeep_tmp.XXXXXX)
-	local dl_file=""
+	local dl_file="" kind=""
 
 	for v_try in "${ver_candidates[@]}"; do
 		for opt in "${opt_candidates[@]}"; do
@@ -1761,7 +2330,11 @@ dl_apkeep() {
 			if "$apkeep_bin" -a "${pkg_name}@${v_try}" -d apk-pure -o "$opt" "$apkeep_dir" 2>&1; then
 				dl_file=$(find "$apkeep_dir" -maxdepth 1 -type f \( -name "*.apk" -o -name "*.xapk" -o -name "*.apkm" \) -size +0c | head -1)
 				if [[ -n "$dl_file" && -f "$dl_file" ]]; then
-					break 2
+					if kind=$(validate_apkpure_file "$dl_file" "$pkg_name" "$vcode"); then
+						break 2
+					fi
+					rm -f "$dl_file"
+					dl_file=""
 				fi
 			fi
 		done
@@ -1772,31 +2345,7 @@ dl_apkeep() {
 		return 1
 	fi
 
-	local is_bundle="false"
-	is_bundle=$(python3 - "$dl_file" << 'PYEOF'
-import sys, zipfile
-p = sys.argv[1]
-try:
-    with open(p, "rb") as f:
-        if not f.read(2) == b"PK":
-            print("invalid")
-            sys.exit(0)
-    with zipfile.ZipFile(p) as z:
-        names = z.namelist()
-        if any(n.endswith(".apk") for n in names):
-            print("true")
-        else:
-            print("false")
-except Exception:
-    print("invalid")
-PYEOF
-)
-
-	if [[ "$is_bundle" == "invalid" ]]; then
-		epr "apkeep downloaded an invalid archive for ${pkg_name}"
-		rm -rf "$apkeep_dir"
-		return 1
-	elif [[ "$is_bundle" == "true" ]]; then
+	if [[ "$kind" == "BUNDLE" ]]; then
 		mv -f "$dl_file" "${output}.apkm"
 	else
 		mv -f "$dl_file" "${output}"
@@ -1804,6 +2353,25 @@ PYEOF
 
 	rm -rf "$apkeep_dir"
 	[[ -f "$output" || -f "${output}.apkm" ]]
+}
+
+dl_apkpure() {
+	local pkg_name=$1 version=$2 output=$3 arch=$4 raw_version=${5:-} vcode=${6:-} include_stock=${7:-}
+	rm -f "${output}" "${output}.apkm" "${output}.is_bundle" "${output}.apkm.is_bundle"
+
+	# 1. Try direct d.apkpure.com (by exact versionCode) + APKPure Android 14 mobile JSON API
+	if run_python_backend "apkpure_dl" "$pkg_name" "$version" "$output" "$arch" "$vcode" "$include_stock" >/dev/null; then
+		local cand=""
+		if [[ -f "${output}.apkm" ]]; then cand="${output}.apkm"
+		elif [[ -f "${output}" ]]; then cand="${output}"; fi
+		if [[ -n "$cand" ]] && validate_apkpure_file "$cand" "$pkg_name" "$vcode" >/dev/null; then
+			return 0
+		fi
+		rm -f "${output}" "${output}.apkm" "${output}.is_bundle"
+	fi
+
+	# 2. Fallback to EFForg/apkeep binary (with versionCode & .dex.spo validation)
+	dl_apkeep "$pkg_name" "$version" "$output" "$arch" "$raw_version" "$vcode"
 }
 # --------------------------------------------------
 
@@ -1964,15 +2532,15 @@ build_rv() {
 			fi
 		done
 		if [[ -z "$stock_file" ]]; then
-			pr "Downloading '${table}' from 'apkpure' (apkeep fallback)"
-			if dl_apkeep "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version"; then
+			pr "Downloading '${table}' from 'apkpure' (versionCode + apkeep fallback)"
+			if dl_apkpure "$pkg_name" "$version_f" "$stock_apk" "$arch" "$version" "${__TARGET_VERSION_CODE__:-}" "${args[include_stock]:-}"; then
 				if [[ -f "${stock_apk}.apkm" ]]; then
 					stock_file="${stock_apk}.apkm"
 				elif [[ -f "${stock_apk}" ]]; then
 					stock_file="${stock_apk}"
 				fi
 			else
-				epr "ERROR: Could not download '${table}' from 'apkpure' (apkeep) with version '${version_f}', arch '${arch}'"
+				epr "ERROR: Could not download '${table}' from 'apkpure' with version '${version_f}' (code '${__TARGET_VERSION_CODE__:-}'), arch '${arch}'"
 			fi
 		fi
 		if [[ -z "$stock_file" ]]; then
