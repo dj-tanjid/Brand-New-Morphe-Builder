@@ -1,6 +1,6 @@
 {
-  "version": "v21.50.524-EXTENDED (Patch v2.8.0-dev.5)",
-  "versionCode": 299,
-  "zipUrl": "https://github.com/dj-tanjid/Brand-New-Morphe-Builder/releases/download/299/youtube-morphe-module-v21.50.524-EXTENDED-arm64-v8a.zip",
+  "version": "v21.50.524-EXTENDED (Patch v2.8.0)",
+  "versionCode": 300,
+  "zipUrl": "https://github.com/dj-tanjid/Brand-New-Morphe-Builder/releases/download/300/youtube-morphe-module-v21.50.524-EXTENDED-arm64-v8a.zip",
   "changelog": "https://raw.githubusercontent.com/dj-tanjid/Brand-New-Morphe-Builder/update/build.md"
 }
