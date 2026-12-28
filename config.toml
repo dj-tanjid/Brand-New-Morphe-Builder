@@ -1012,3 +1012,55 @@ included-patches = """\
 apkmirror-dlurl = "https://www.apkmirror.com/apk/discord/discord-chat-for-gamers/"
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.discord"
 uptodown-dlurl = "https://discord-chat-for-gamers.en.uptodown.com/android"
+
+[Snapchat-ChapChap]
+enabled = true
+app-name = "Snapchat"
+patches-source = "github:AP-Dro1d/ChapChap"
+cli-source = "github:MorpheApp/morphe-desktop"
+rv-brand = "ChapChap"
+arch = "arm64-v8a"
+version = "auto" # 'auto', 'experimental', 'latest' or a version number
+build-mode = "both"
+include-stock = "split" # Options 'split', 'merged', or 'disable'
+patches-version = "dev" # Options 'latest', 'dev', or A specific version tag
+included-patches = """\
+    'Account switcher / backup' \
+    'Appearance bootstrap override' \
+    'Auto-sender jitter' \
+    'Auto-sender numbering' \
+    'Better transcript' \
+    'Call recorder (mic/speaker)' \
+    'Camera & config optimization' \
+    'Chat row message preview' \
+    'Chat row snap preview' \
+    'Chat wallpaper downloader' \
+    'Compact rows' \
+    'Conversation toolbox' \
+    'Custom emoji map in app text' \
+    'Custom streak expiration' \
+    'Debug view inspector' \
+    'Default volume controls' \
+    'Double tap chat action' \
+    'Developer mode' \
+    'Edit text override' \
+    'Emoji image rendering' \
+    'Infinite story boost' \
+    'Instant translation' \
+    'Message indicators' \
+    'Material You 3' \
+    'Reverse image search' \
+    'Profile picture downloader' \
+    'Spotlight comment usernames' \
+    'Snapchat+ badge spoof' \
+    'Stealth mode indicator' \
+    'Streak expiry alert' \
+    'UI font' \
+    'Allow screenshots' \
+    'Allow screen recording' \
+    'Allow text selection' \
+    'Bypass screenshot detection ' \
+    'Force refresh rate' \
+    """
+apkmirror-dlurl = "https://www.apkmirror.com/apk/snap-inc/snapchat/"
+uptodown-dlurl = "https://snapchat.en.uptodown.com/android"
