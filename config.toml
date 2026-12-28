@@ -957,6 +957,43 @@ included-patches = """\
     'Voice channel options' \
     'Voice channel status editor' \
     'Voice volume boost' \
+    '1-tap edit last message' \
+    'Always Super Reactions UX' \
+    'Auto-mute / deafen on voice join' \
+    'Better channel menu' \
+    'Better chat composer' \
+    'Better media viewer' \
+    'Better message menu' \
+    'Better server menu' \
+    'Better settings quick jump' \
+    'Better user profile card' \
+    'Better voice control bar' \
+    'Built-in link shortener' \
+    'Bulk delete messages' \
+    'Bypass NSFW and spoiler gates' \
+    'Auto-spoiler media uploads' \
+    'Bettercord Phoenix Runtime & Hub (Lab)' \
+    'Undo Send delay' \
+    'Voice changer preset (Beta)' \
+    'Strip hidden zero-width chars' \
+    'Tone indicators helper' \
+    'Storage Manager' \
+    'Strip JPEG EXIF metadata' \
+    'Stay on classic Discord' \
+    'Soundmoji & soundpacks' \
+    'Show pronouns helper' \
+    'Scam & phishing link warnings' \
+    'Request Inspector' \
+    'Media & Voice experiments' \
+    'Lossless image upload V2' \
+    'Dynamic status pill (Beta)' \
+    'Collapse long messages' \
+    'Channel Summaries (Unlock)' \
+    'Better poll details' \
+    'Better message forwards' \
+    'Better device sessions' \
+    'App biometric lock (Beta)' \
+    'Auto-retry failed sends' \
     """
 apkmirror-dlurl = "https://www.apkmirror.com/apk/discord/discord-chat-for-gamers/"
 github-dlurl = "https://github.com/dj-tanjid/AppRepo/releases/tag/com.discord"
