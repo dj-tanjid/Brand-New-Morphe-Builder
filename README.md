@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Automated, high-performance CI/CD pipeline for building root Magisk/KernelSU modules and non-root APKs.</b><br>
-  Powered by <a href="https://github.com/MorpheApp">Morphe</a>, <a href="https://github.com/crimera/piko">Piko</a>, <a href="https://github.com/SysAdminDoc">SysAdminDoc</a>, <a href="https://github.com/Kevz-ozz/Bettercord-Patches">Bettercord</a>, and many more.
+  Powered by <a href="https://github.com/MorpheApp">Morphe</a>, <a href="https://github.com/crimera/piko">Piko</a>, <a href="https://github.com/SysAdminDoc">SysAdminDoc</a>, <a href="https://github.com/Kevz-ozz/Bettercord-Patches">Bettercord</a>, <a href="https://github.com/AP-Dro1d/ChapChap">ChapChap</a>, and many more.
 </p>
 
 [![Build Workflow](https://img.shields.io/github/actions/workflow/status/dj-tanjid/Brand-New-Morphe-Builder/ci.yml?label=Build%20Status&logo=githubactions&logoColor=white)](../../actions/workflows/ci.yml)
@@ -27,7 +27,7 @@
 * **APKPure Exact `versionCode` Fast-Path, Validation Gate & `apkeep` Fallback:** Supports direct `d.apkpure.com` downloads by exact `versionCode`, an Android 14 (`x-sv: 34`) mobile JSON API client, and `EFForg/apkeep` as a final fallback—with zero `config.toml` changes required. When a target `versionCode` is known and APKMirror fails, the builder fast-paths APKPure (~1.5s) ahead of Uptodown pagination, validates the downloaded `versionCode` via `aapt`/`aapt2`, automatically rejects legacy Android 9 Meta bundles containing `store-0.dex.spo` (critical for `HushFacebook`), verifies original developer signatures, and normalizes APKPure's `<package_name>.apk` base split to `stock/base.apk` for clean KernelSU/Magisk installation.
 * **Dual-Engine Cloudflare Bypass & Smart Proxy Pool Failover:** Pairs **Byparr** (Camoufox on `:8191`) with **CloudflareBypassForScraping** (Brave + DrissionPage on `:8000`, `/html`-first with cookie caching) alongside rolling `curl_cffi` browser profiles (`chrome`, `safari`, `firefox`). Runs direct-first for full speed on clean runner IPs; when Cloudflare blocks a datacenter IP, it caches the host-level block, short-circuits redundant APKMirror search retries, verifies proxies via a two-stage parallel **TCP + HTTPS tunnel probe** from [`proxies.txt`](./proxies.txt) and the optional `PROXY_URLS` secret (with masked credentials), keeps working proxies sticky across multi-hop downloads, and evicts failed proxies for the rest of the run.
 * **Native Bundle Processing:** Feeds `.apkm`, `.xapk`, and `.zip` split bundles directly into Morphe CLI `2.0.0+` with absolute path resolution, eliminating external `APKEditor.jar` dependencies for faster, safer merges.
-* **Pristine Signature Preservation (`include-stock = "split"`):** Guarantees original developer signatures (Google, Meta, Discord) remain 100% untouched inside root modules for both split bundles and standalone APKs, preventing Google Play Services `PackageVerificationRslt` crashes, `INSTALL_FAILED_DUPLICATE_PERMISSION` errors, and KernelSU/Magisk version mismatches.
+* **Pristine Signature Preservation (`include-stock = "split"`):** Guarantees original developer signatures (Google, Meta, Discord, Snap) remain 100% untouched inside root modules for both split bundles and standalone APKs, preventing Google Play Services `PackageVerificationRslt` crashes, `INSTALL_FAILED_DUPLICATE_PERMISSION` errors, and KernelSU/Magisk version mismatches.
 * **Smart Twitter/X & Multi-MicroG Patch Handling:** Automatically detects Twitter/X version (`< v12` vs. `>= v12`) on unified `crimera/piko` bundles to disable conflicting Legacy or `NewX:` patches, and safely selects a single microG/GmsCore patch when bundles expose multiple microG options (such as Google Maps).
 * **Safe Quoted Module Metadata:** Properly quotes `PKG_VER` in module `config` files and formats `module.prop` fields so apps with spaces in their version names (e.g., Discord `359.20 - Stable`) mount reliably across reboots.
 * **Strict `.mpp` Asset Filtering:** Filters GitHub and GitLab release assets strictly to `.mpp` patch bundles, preventing auxiliary checksum or changelog files from breaking toolchain downloads.
@@ -46,9 +46,10 @@
 | :--- | :--- | :--- |
 | **YouTube** | Morphe / Anddea | Non-Root APK + Root Module |
 | **YouTube Music** | Morphe / Anddea | Non-Root APK + Root Module |
-| **Google Photos** | Akash / De-Vanced / Rushi | Non-Root APK + Root Module |
+| **Google Photos** | KazeXor / Akash / De-Vanced / Rushi | Non-Root APK + Root Module |
 | **Reddit** | Morphe | Non-Root APK + Root Module |
 | **Discord** | Bettercord / Venus | Non-Root APK + Root Module |
+| **Snapchat** | ChapChap | Non-Root APK + Root Module |
 | **Twitter / X** | Piko / Piko-NewX | Non-Root APK |
 | **Instagram** | SysAdminDoc / Piko | Non-Root APK + Root Module |
 | **Facebook & Messenger** | SysAdminDoc / De-Vanced / Froggo / Andrew / Rushi | Non-Root APK + Root Module |
@@ -58,8 +59,8 @@
 | **Gboard** | Jason | Non-Root APK + Root Module |
 | **Claude by Anthropic** | SatanMerde | Non-Root APK |
 | **DeepL** | SatanMerde | Non-Root APK |
-| **VPNs (1.1.1.1, Proton, Windscribe, Turbo VPN)** | Rushi / HXReborn / SatanMerde | Non-Root APK |
-| **Utilities (TeraBox, Speedtest, Send Files To TV, APKMirror Installer, Bluetooth Keyboard & Mouse)** | HXReborn / SatanMerde / Rushi | Non-Root APK |
+| **VPNs (1.1.1.1, Proton, Windscribe, Turbo VPN)** | toidicakhia / Rushi / HXReborn / SatanMerde | Non-Root APK |
+| **Utilities (TeraBox, Speedtest, Send Files To TV, APKMirror Installer, Bluetooth Keyboard & Mouse)** | HXReborn / WaggBR / SatanMerde / Rushi | Non-Root APK |
 | **PokeRaid** | Dan1elTheMan1el | Non-Root APK |
 
 ---
@@ -106,6 +107,10 @@
 * [Matthew Parker (SysAdminDoc)](https://github.com/SysAdminDoc) : HushFacebook, HushMessenger, HushThreads, and HushGram patches.
 * [Kevz-ozz](https://github.com/Kevz-ozz) : Bettercord patches for Discord.
 * [VenusIsJaded](https://github.com/VenusIsJaded) : Venus patches for Discord.
+* [AP-Dro1d](https://github.com/AP-Dro1d) : ChapChap patches for Snapchat.
+* [k4z3x0r (KazeXor)](https://github.com/k4z3x0r) : KazeXor patches for Google Photos.
+* [toidicakhia](https://github.com/toidicakhia) : Morphe patches for 1.1.1.1.
+* [WaggBR](https://github.com/WaggBR) : Wagg13Patch_Morphe patches for Speedtest by Ookla.
 * [crimera](https://github.com/crimera) : Piko and Piko-NewX patches for Twitter/X and Instagram.
 * [Sarthak Sinha (RookieEnough)](https://github.com/RookieEnough) : De-Vanced patches.
 * [SatanMerde](https://github.com/SatanMerde) : D-moniakPatches for Claude, DeepL, Speedtest, and Turbo VPN.
