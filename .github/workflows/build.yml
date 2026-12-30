@@ -67,6 +67,7 @@ jobs:
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
           PYTHONUNBUFFERED: 1
           UPDATE_REPO_PAT: ${{ secrets.UPDATE_REPO_PAT }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
           CF_SOLVER_URL: http://localhost:8191
           CF_LEGACY_SOLVER_URL: http://localhost:8000
           PROXY_URLS: ${{ secrets.PROXY_URLS }}
