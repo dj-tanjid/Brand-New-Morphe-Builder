@@ -120,13 +120,13 @@ get_prebuilts() {
 				local project_enc="${clean_src//\//%2F}"
 				local gl_rel="https://gitlab.com/api/v4/projects/${project_enc}/releases"
 				if [[ "$p_ver" == "dev" ]]; then
-					resp=$(req "$gl_rel" -) || return 1
+					resp=$(gl_req "$gl_rel" -) || return 1
 					p_ver=$(jq -e -r '.[].tag_name' <<<"$resp" | get_highest_ver) || return 1
 				fi
 				if [[ "$p_ver" == "latest" ]]; then
-					resp=$(req "${gl_rel}/permalink/latest" -) || return 1
+					resp=$(gl_req "${gl_rel}/permalink/latest" -) || return 1
 				else
-					resp=$(req "${gl_rel}/${p_ver}" -) || return 1
+					resp=$(gl_req "${gl_rel}/${p_ver}" -) || return 1
 				fi
 				tag_name=$(jq -r '.tag_name // empty' <<<"$resp") || return 1
 				matches=$(jq -e '.assets.links // [] | map(select(.name | (endswith("asc") or endswith("json")) | not))' <<<"$resp" 2>/dev/null || jq -e '.assets // []' <<<"$resp") || return 1
@@ -176,10 +176,10 @@ get_prebuilts() {
 			file="${dir}/${name}"
 
 			if [ "$host" = "gitlab" ]; then
-				local url
-				url=$(jq -r '.direct_asset_url // .url' <<<"$asset")
-				pr "Getting '$file' from '$url'" >&2
-				_req "$url" "$file" || return 1
+				local direct_url raw_url
+				direct_url=$(jq -r '.direct_asset_url // empty' <<<"$asset")
+				raw_url=$(jq -r '.url // empty' <<<"$asset")
+				gl_dl "$file" "$project_enc" "$direct_url" "$raw_url" || return 1
 			else
 				local url
 				url=$(jq -r '.url' <<<"$asset")
@@ -267,13 +267,13 @@ get_prebuilts() {
 			local project_enc="${clean_cli//\//%2F}"
 			local gl_rel="https://gitlab.com/api/v4/projects/${project_enc}/releases"
 			if [[ "$cli_ver" == "dev" ]]; then
-				resp=$(req "$gl_rel" -) || return 1
+				resp=$(gl_req "$gl_rel" -) || return 1
 				cli_ver=$(jq -e -r '.[].tag_name' <<<"$resp" | get_highest_ver) || return 1
 			fi
 			if [[ "$cli_ver" == "latest" ]]; then
-				resp=$(req "${gl_rel}/permalink/latest" -) || return 1
+				resp=$(gl_req "${gl_rel}/permalink/latest" -) || return 1
 			else
-				resp=$(req "${gl_rel}/${cli_ver}" -) || return 1
+				resp=$(gl_req "${gl_rel}/${cli_ver}" -) || return 1
 			fi
 			tag_name=$(jq -r '.tag_name // empty' <<<"$resp") || return 1
 			matches=$(jq -e '.assets.links // [] | map(select(.name | (endswith("asc") or endswith("json")) | not))' <<<"$resp" 2>/dev/null || jq -e '.assets // []' <<<"$resp") || return 1
@@ -320,10 +320,10 @@ get_prebuilts() {
 		cli_file="${cli_dir}/${name}"
 
 		if [ "$cli_host" = "gitlab" ]; then
-			local url
-			url=$(jq -r '.direct_asset_url // .url' <<<"$asset")
-			pr "Getting '$cli_file' from '$url'" >&2
-			_req "$url" "$cli_file" || return 1
+			local direct_url raw_url
+			direct_url=$(jq -r '.direct_asset_url // empty' <<<"$asset")
+			raw_url=$(jq -r '.url // empty' <<<"$asset")
+			gl_dl "$cli_file" "$project_enc" "$direct_url" "$raw_url" || return 1
 		else
 			local url
 			url=$(jq -r '.url' <<<"$asset")
@@ -394,13 +394,13 @@ config_update() {
 					local project_enc="${clean_src//\//%2F}"
 					local gl_rel="https://gitlab.com/api/v4/projects/${project_enc}/releases"
 					if [ "$target_ver" = "dev" ]; then
-						resp=$(req "$gl_rel" -) || continue
+						resp=$(gl_req "$gl_rel" -) || continue
 						target_ver=$(jq -e -r '.[].tag_name' <<<"$resp" | get_highest_ver) || continue
 					fi
 					if [ "$target_ver" = "latest" ]; then
-						rel_json=$(req "$gl_rel/permalink/latest" -) || continue
+						rel_json=$(gl_req "$gl_rel/permalink/latest" -) || continue
 					else
-						rel_json=$(req "$gl_rel/${target_ver}" -) || continue
+						rel_json=$(gl_req "$gl_rel/${target_ver}" -) || continue
 					fi
 					tag_name=$(jq -r '.tag_name // empty' <<<"$rel_json") || continue
 					matches=$(jq -e '.assets.links // [] | map(select(.name | endswith(".mpp")))' <<<"$rel_json" 2>/dev/null) || matches="[]"
@@ -495,6 +495,53 @@ gh_dl() {
 		pr "Getting '$1' from '$2'"
 		_req "$2" "$1" -H "$GH_HEADER" -H "Accept: application/octet-stream"
 	fi
+}
+gl_req() {
+	if [[ -n "${GITLAB_TOKEN:-}" ]]; then
+		_req "$1" "$2" -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}"
+	else
+		req "$1" "$2"
+	fi
+}
+gl_dl() {
+	local dest=$1 project_enc=$2 direct_url=${3:-} raw_url=${4:-}
+	if [ -f "$dest" ]; then return 0; fi
+
+	local candidates=()
+	local u rewritten
+	for u in "$raw_url" "$direct_url"; do
+		[[ -z "$u" || "$u" == "null" ]] && continue
+		if [[ "$u" =~ ^https://gitlab\.com/.+/-/packages/generic/(.+)$ ]]; then
+			rewritten="https://gitlab.com/api/v4/projects/${project_enc}/packages/generic/${BASH_REMATCH[1]}"
+			if ! isoneof "$rewritten" "${candidates[@]}"; then
+				candidates+=("$rewritten")
+			fi
+		elif [[ "$u" == *"/api/v4/projects/"* ]]; then
+			if ! isoneof "$u" "${candidates[@]}"; then
+				candidates+=("$u")
+			fi
+		fi
+	done
+	for u in "$direct_url" "$raw_url"; do
+		[[ -z "$u" || "$u" == "null" ]] && continue
+		if ! isoneof "$u" "${candidates[@]}"; then
+			candidates+=("$u")
+		fi
+	done
+
+	for u in "${candidates[@]}"; do
+		pr "Getting '$dest' from '$u'" >&2
+		if gl_req "$u" "$dest"; then
+			# Reject HTML login/error pages returned with HTTP 200 on web routes
+			if head -c 512 "$dest" 2>/dev/null | grep -qiE '<!doctype[[:space:]]+html|<html'; then
+				wpr "GitLab returned an HTML page instead of binary asset from '$u'; trying next URL..."
+				rm -f "$dest"
+				continue
+			fi
+			return 0
+		fi
+	done
+	return 1
 }
 
 log() { echo -e "$1  " >>"build.md"; }
