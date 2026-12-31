@@ -334,7 +334,7 @@ get_prebuilts() {
 	fi
 
 	if ! grep -qF "CLI: \`${cli_org}/${name}\`" "${TEMP_DIR}/cli_changelog.md" 2>/dev/null; then
-		echo "⚙️ » CLI: \`${cli_org}/${name}\`" >>"${TEMP_DIR}/cli_changelog.md"
+		echo "⚙️ » CLI: \`${cli_org}/${name}\`  " >>"${TEMP_DIR}/cli_changelog.md"
 	fi
 
 	echo "${collected_patch_files[*]} ${cli_file}"
@@ -449,11 +449,7 @@ config_update() {
 					else
 						local skipped_line="${OP%%$'\n'*}"
 						skipped_line=$(sed -E 's/^[[:space:]>]+//; s/[[:space:]]+$//' <<<"$skipped_line")
-						if [ ! -s "$TEMP_DIR"/skipped ]; then
-							echo "> ${skipped_line}" >>"$TEMP_DIR"/skipped
-						else
-							echo " ${skipped_line}" >>"$TEMP_DIR"/skipped
-						fi
+						echo "> ${skipped_line}  " >>"$TEMP_DIR"/skipped
 					fi
 				fi
 			fi
@@ -2987,8 +2983,11 @@ build_rv() {
 		local pj cl_str
 		for pj in ${args[ptjar]}; do
 			cl_str=$(awk -F'|' -v k="$pj" '$1 == k { sub(/^[^|]*\|/, ""); print; exit }' "${TEMP_DIR}/patches_cl_map.tsv")
-			if [[ -n "$cl_str" ]] && ! grep -qFx "$cl_str" "${TEMP_DIR}/patches_changelog.md" 2>/dev/null; then
-				echo "$cl_str" >>"${TEMP_DIR}/patches_changelog.md"
+			if [[ -n "$cl_str" ]]; then
+				local cl_line="${cl_str}  "
+				if ! grep -qFx "$cl_line" "${TEMP_DIR}/patches_changelog.md" 2>/dev/null; then
+					echo "$cl_line" >>"${TEMP_DIR}/patches_changelog.md"
+				fi
 			fi
 		done
 	fi
