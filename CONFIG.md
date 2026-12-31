@@ -16,7 +16,7 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube"
 
 ## Enhanced Features & Key Differences from Upstream
 
-* **Multi-Host Source Schemes (`github:` & `gitlab:`)**: `patches-source` and `cli-source` accept explicit host prefixes (`github:owner/repo` or `gitlab:group/repo`).
+* **Multi-Host Source Schemes (`github:` & `gitlab:`)**: `patches-source` and `cli-source` accept explicit host prefixes (`github:owner/repo` or `gitlab:group/repo`). For GitLab sources, web package links (`/-/packages/generic/...`) are automatically rewritten to the official `/api/v4/projects/<encoded>/packages/generic/...` API endpoint with HTML login-page redirect protection and optional `GITLAB_TOKEN` (`PRIVATE-TOKEN`) authentication.
 * **Multiple Patch Sources**: Multiple patch bundles can be supplied as a TOML array or comma-separated string. The builder downloads all bundles and passes them concurrently to the CLI patcher.
 * **Strict `.mpp` Asset Filtering**: Automatically filters GitHub and GitLab patch releases to `.mpp` bundles so checksums and auxiliary release files are ignored.
 * **6-Tier Prioritized Download Fallback**: If a source fails or is blocked, the builder cascades automatically through **APKMirror → Uptodown → GitHub Releases (`github-dlurl`) → Direct DL (`direct-dlurl`) → Archive.org (`archive-dlurl`) → APKPure (`d.apkpure.com` + Android 14 mobile API + `apkeep`)**—with zero extra `config.toml` URLs needed for APKPure.
@@ -106,7 +106,8 @@ socks5://45.137.98.74:1080
 
 | Variable / Secret | Default | Description |
 | :--- | :--- | :--- |
-| `UPDATE_REPO_PAT` *(Secret)* | `""` | GitHub PAT for accessing private patch or update-checker repositories. |
+| `UPDATE_REPO_PAT` *(Secret)* | `""` | GitHub PAT for accessing private GitHub patch or update-checker repositories. |
+| `GITLAB_TOKEN` *(Secret)* | `""` | Read-only GitLab Personal Access Token (`read_api` scope) sent as `PRIVATE-TOKEN` for higher GitLab API rate limits and authenticated/private GitLab Package Registries. |
 | `PROXY_URLS` *(Secret / Env)* | `""` | Comma- or newline-separated private/authenticated proxies prepended ahead of `proxies.txt`. |
 | `PROXY_FILE` | `"proxies.txt"` | Path to the proxy list file. |
 | `CF_SOLVER_URL` | `"http://localhost:8191"` | Primary Byparr (Camoufox) `/v1` solver endpoint. |
