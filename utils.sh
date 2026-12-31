@@ -447,7 +447,9 @@ config_update() {
 						prcfg=true
 						upped+=("$table_name")
 					else
-						echo "${OP%%$'\n'*}" >>"$TEMP_DIR"/skipped
+						local skipped_line="${OP%%$'\n'*}"
+						skipped_line=$(sed -E 's/^[[:space:]>]+//; s/[[:space:]]+$//' <<<"$skipped_line")
+						echo "> ${skipped_line}  " >>"$TEMP_DIR"/skipped
 					fi
 				fi
 			fi
