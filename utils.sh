@@ -449,7 +449,11 @@ config_update() {
 					else
 						local skipped_line="${OP%%$'\n'*}"
 						skipped_line=$(sed -E 's/^[[:space:]>]+//; s/[[:space:]]+$//' <<<"$skipped_line")
-						echo "> ${skipped_line}  " >>"$TEMP_DIR"/skipped
+						if [ ! -s "$TEMP_DIR"/skipped ]; then
+							echo "> ${skipped_line}" >>"$TEMP_DIR"/skipped
+						else
+							echo " ${skipped_line}" >>"$TEMP_DIR"/skipped
+						fi
 					fi
 				fi
 			fi
